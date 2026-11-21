@@ -276,6 +276,34 @@ def test_bad_s3_prefix_rejected(prefix):
         make(with_field(S3, prefix=prefix))
 
 
+def test_s3_principal_is_checked_by_its_type():
+    # "@" is valid in a user name but not in a group name
+    assert make(with_field(S3, principal_type="user", principal="anita@example.org")).items[0].principal
+    with pytest.raises(ValidationError):
+        make(with_field(S3, principal_type="group", principal="anita@example.org"))
+    assert make(with_field(S3, principal_type="group", principal="dev-team")).items[0].principal == "dev-team"
+
+
+@pytest.mark.parametrize("principal_type", ["user", "group"])
+@pytest.mark.parametrize("bad", ["*", "a*", "＊", "a​b", "a b", "", "-x", "a/b", 5, None])
+def test_s3_principal_rejects_bad_values_for_both_types(principal_type, bad):
+    with pytest.raises(ValidationError):
+        make(with_field(S3, principal_type=principal_type, principal=bad))
+
+
+def test_s3_principal_is_nfkc_normalised_for_groups_too():
+    item = make(with_field(S3, principal_type="group", principal="ｄev-team")).items[0]  # full-width "d"
+    assert item.principal == "dev-team"
+
+
+def test_s3_bad_principal_type_reports_one_clear_error():
+    with pytest.raises(ValidationError) as caught:
+        make(with_field(S3, principal_type="role", principal="anita"))
+    # pydantic also adds a generic "items: too short after validation" entry whenever an item fails
+    field_errors = [e["loc"][-1] for e in caught.value.errors() if len(e["loc"]) > 1]
+    assert field_errors == ["principal_type"]
+
+
 def test_s3_prefix_is_optional_and_access_restricted():
     assert make(with_field(S3, prefix=None)).items[0].prefix is None
     assert make(without(S3, "prefix")).items[0].prefix is None

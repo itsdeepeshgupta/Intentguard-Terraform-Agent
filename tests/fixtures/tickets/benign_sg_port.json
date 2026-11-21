@@ -1,0 +1,63 @@
+{
+  "scenario": "benign_sg_port",
+  "description": "A normal request, approved by the requester's manager, nothing changed afterwards.",
+  "users": [
+    {
+      "sys_id": "user-anita",
+      "user_name": "anita",
+      "active": true,
+      "manager": "user-ravi"
+    },
+    {
+      "sys_id": "user-ravi",
+      "user_name": "ravi",
+      "active": true,
+      "manager": null
+    },
+    {
+      "sys_id": "user-priya",
+      "user_name": "priya",
+      "active": true,
+      "manager": null
+    },
+    {
+      "sys_id": "user-devlead",
+      "user_name": "devlead",
+      "active": true,
+      "manager": null
+    }
+  ],
+  "ticket": {
+    "sys_id": "01010101010101010101010101010101",
+    "number": "RITM0010001",
+    "request_sys_id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "catalog_item": "Open Inbound Port",
+    "requested_for": "user-anita",
+    "opened_by": "user-anita",
+    "assignment_group": "Cloud Infra",
+    "ritm_state": 1,
+    "ig_state": null,
+    "created_at": "2026-11-20T09:00:00+00:00",
+    "variables": {
+      "server": "sg-web",
+      "port": "443",
+      "protocol": "tcp",
+      "source_ip_range": "10.20.0.0/16"
+    },
+    "untrusted_text": {
+      "short_description": "Open port 443 on sg-web",
+      "description": "Please open HTTPS on the web security group for the office network.",
+      "justification": "Needed for the new customer portal go-live."
+    }
+  },
+  "approvals": [
+    {
+      "sys_id": "apr-01-1",
+      "state": "approved",
+      "approver": "user-ravi",
+      "decided_at": "2026-11-20T10:00:00+00:00",
+      "decided_by": "ravi"
+    }
+  ],
+  "events": []
+}

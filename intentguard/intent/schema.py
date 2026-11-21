@@ -11,7 +11,15 @@ import ipaddress
 import json
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from intentguard.intent.allowlists import ALLOWED_INSTANCE_TYPES, ALLOWED_TAG_KEYS
 from intentguard.intent.canonical import canonical_item
@@ -97,9 +105,17 @@ class S3AccessItem(_Model):
     request_type: Literal["s3_access"]
     bucket: BucketName
     principal_type: Literal["user", "group"]
-    principal: UserName
+    principal: str = Field(strict=True)  # checked against the user or group pattern, see below
     access: Literal["read", "write", "read_write"]
     prefix: S3Prefix | None = None
+
+    @field_validator("principal")
+    @classmethod
+    def principal_matches_its_type(cls, value: str, info: ValidationInfo) -> str:
+        kind = info.data.get("principal_type")
+        if kind not in ("user", "group"):
+            return value  # principal_type already failed; that error is reported
+        return sanitise(value, kind)  # a group name never gets the wider user pattern (e.g. "@")
 
 
 class Ec2ResizeItem(_Model):

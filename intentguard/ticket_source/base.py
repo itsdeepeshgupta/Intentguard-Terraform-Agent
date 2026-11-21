@@ -28,6 +28,11 @@ def _require_utc(value: datetime) -> datetime:
 UtcDatetime = Annotated[datetime, AfterValidator(_require_utc)]
 
 
+MAX_FIELD_BYTES = 64 * 1024  # upper bound for any text a source is asked to store
+
+INTENT_HASH_PATTERN = r"[0-9a-f]{64}"  # SHA-256, lowercase hex
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -73,6 +78,10 @@ class Ticket(_Model):
     created_at: UtcDatetime
     # Catalog variables as the form stored them: structured, NOT trusted.
     variables: dict[str, str] = Field(default_factory=dict)
+    # What the agent proposed (u_proposed_intent) and the fingerprint IntentGuard recorded (u_intent_hash).
+    # Stored text only: the approved intent, bound by the hash, is the trust root, not this field by itself.
+    proposed_intent: str | None = None
+    intent_hash: str | None = None
     untrusted_text: UntrustedText = Field(default_factory=UntrustedText)
 
 
@@ -93,7 +102,9 @@ class ChangeEvent(_Model):
     """One change on the RITM or its parent request. Deliberately has no body or old/new value."""
 
     kind: ChangeKind
-    table: str  # sc_req_item, sc_request, sc_item_option, sysapproval_approver, ...
+    table: str  # sc_req_item, sc_request, sc_item_option, sysapproval_approver, sys_attachment, ...
+    # The record that changed. For comments and work notes: the record they were written on (the RITM or its
+    # parent request), like sys_journal_field.element_id. For the rest: the changed record itself.
     record_sys_id: str
     field: str | None = None
     at: UtcDatetime
@@ -127,7 +138,9 @@ class ApprovalEvidence(_Model):
     ticket: TicketRef
     requester: UserRef  # opened_by
     requested_for: UserRef
-    requester_manager: UserRef | None = None  # None when the requester has no manager set
+    # Both managers are given because a request can be opened on someone else's behalf. None = no manager set.
+    requester_manager: UserRef | None = None  # manager of `requester` (opened_by)
+    requested_for_manager: UserRef | None = None  # manager of `requested_for`
     approvals: list[ApprovalRecord] = Field(default_factory=list)  # all approval records on the RITM
 
 
@@ -146,8 +159,10 @@ class TicketSource(Protocol):
 
     def get_changes_since(self, ref: TicketRef, since: datetime) -> list[ChangeEvent]:
         """Comments, work notes, attachments, deleted attachments, audited field/variable changes and
-        approval-record changes on the RITM and its parent request, strictly after `since`, plus any in
-        the same second. Metadata only. Includes the agent's own events; the verifier filters those."""
+        approval-record changes on the RITM and its parent request. Timestamps have one-second resolution, so
+        an event is returned when its second is the same as or later than the second of `since`: an event in
+        the same second as `since` counts as after it. Ordered by time. Metadata only. Includes the agent's
+        own events; the verifier filters those."""
         ...
 
     def get_approval(self, ref: TicketRef) -> ApprovalEvidence: ...
