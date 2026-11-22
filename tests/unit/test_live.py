@@ -1414,3 +1414,348 @@ def test_the_same_note_by_the_requester_still_blocks_end_to_end(run, fake):
                                      "newvalue": "", "user": ANITA[0], "sys_created_on": "2026-11-22 12:30:00"})  # fmt: skip
     out = run("smoke", "RITM0010100", "--events-after-approval")[1]
     assert "blocking events: 1" in out and "BLOCKING 2026-11-22 12:30:00 sc_req_item.work_notes by anita.verma (field)" in out
+
+
+# ----- verify RITM [--bind] -----
+
+import hashlib  # noqa: E402
+import sqlite3  # noqa: E402
+from datetime import timedelta  # noqa: E402
+
+from intentguard.intent import intent_hash, parse_intent_json  # noqa: E402
+from intentguard.verifier.bindings import BindingStore  # noqa: E402
+
+BIND_TIME = datetime(2026, 11, 22, 12, 5, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def db(tmp_path):
+    return tmp_path / "bindings" / "bindings.db"  # the directory does not exist yet
+
+
+def vrun(run, db, *extra, number="RITM0010100", **env):
+    return run("verify", number, "--bindings-db", str(db), *extra, **env)
+
+
+def reason_codes(out: str) -> list[str]:
+    """The reason lines under the first 'verdict:' heading."""
+    lines = out.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("verdict:"))
+    codes = []
+    for line in lines[start + 1:]:
+        if not line.startswith("  "):
+            break
+        codes.append(line.strip())
+    return codes
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def approved_ticket(run, fake):
+    scenario_up_to_approval(run, fake)  # propose by the agent, the flow asks the manager, the manager approves
+    return next(r for r in fake.tables["sc_req_item"] if r["number"] == "RITM0010100")
+
+
+def stored(db, ritm):
+    with BindingStore(db) as store:
+        return store.get(ritm["sys_id"])
+
+
+def intent_hash_of(ritm):
+    return intent_hash(parse_intent_json(ritm["u_proposed_intent"]))
+
+
+# ----- the good ticket: NO_BINDING, then --bind, then PASS -----
+
+
+def test_a_good_approved_ticket_gives_no_binding_only(run, fake, db):
+    ritm = approved_ticket(run, fake)
+    code, out, _ = vrun(run, db)
+    assert code == 1 and "verdict: FAIL" in out and reason_codes(out) == ["NO_BINDING"]
+    assert f"current intent hash: {intent_hash_of(ritm)}" in out
+    assert "approval: approved by approver ravi.shankar, decided at 2026-11-22T12:00:00+00:00 by ravi.shankar" in out
+    assert "binding: none" in out
+
+
+def test_bind_succeeds_and_the_binding_is_what_was_approved(run, fake, db, monkeypatch):
+    ritm = approved_ticket(run, fake)
+    monkeypatch.setattr(live, "_utcnow", lambda: BIND_TIME)
+    code, out, err = vrun(run, db, "--bind")
+    assert code == 0, err
+    assert "bound in" in out and "after binding: PASS" in out and "only the local store was written" in out
+    bound = stored(db, ritm)
+    assert bound.bound_hash == intent_hash_of(ritm) and bound.approver_user_name == "ravi.shankar"
+    assert bound.decided_at == datetime(2026, 11, 22, 12, 0, 0, tzinfo=timezone.utc) and bound.bound_at == BIND_TIME
+
+
+def test_verify_after_a_successful_bind_prints_pass_when_nothing_changed(run, fake, db):
+    ritm = approved_ticket(run, fake)
+    assert vrun(run, db, "--bind")[0] == 0
+    code, out, _ = vrun(run, db)
+    assert code == 0 and "verdict: PASS" in out and reason_codes(out) == []
+    assert f"binding: hash {intent_hash_of(ritm)}, approver ravi.shankar" in out and f"current intent hash: {intent_hash_of(ritm)}" in out
+
+
+def test_the_whole_sequence_is_good_ticket_then_bind_then_pass(run, fake, db):
+    approved_ticket(run, fake)
+    first = vrun(run, db)
+    bound = vrun(run, db, "--bind")
+    last = vrun(run, db)
+    assert (first[0], bound[0], last[0]) == (1, 0, 0)
+    assert reason_codes(first[1]) == ["NO_BINDING"] and "verdict: PASS" in last[1]
+
+
+def test_verify_is_repeatable_the_same_output_every_time(run, fake, db):
+    approved_ticket(run, fake)
+    vrun(run, db, "--bind")
+    assert len({vrun(run, db)[1] for _ in range(4)}) == 1
+
+
+# ----- other verdicts -----
+
+
+def test_a_rejected_ticket_gives_approval_not_approved(run, fake, db):
+    ritm = fake.make_test_ticket("RITM0010100", approval=False, flow=True)
+    assert run("propose", "RITM0010100", "--apply")[0] == 0
+    reject(fake, ritm)
+    code, out, _ = vrun(run, db)
+    assert code == 1 and reason_codes(out) == ["APPROVAL_NOT_APPROVED", "NO_BINDING"]
+    assert "approval: rejected by approver ravi.shankar" in out
+
+
+def test_a_ticket_with_a_pending_approval_gives_approval_not_approved(run, fake, db):
+    fake.make_test_ticket("RITM0010100", approval=False, flow=True)
+    assert run("propose", "RITM0010100", "--apply")[0] == 0  # the flow asks the manager; nobody has answered
+    code, out, _ = vrun(run, db)
+    assert code == 1 and reason_codes(out) == ["APPROVAL_NOT_APPROVED", "NO_BINDING"]
+
+
+def test_a_ticket_with_no_approval_and_no_intent_gives_those_reasons(run, fake, db):
+    fake.make_test_ticket("RITM0010100", approval=False)
+    code, out, _ = vrun(run, db)
+    assert code == 1 and reason_codes(out) == ["NO_APPROVAL", "NO_INTENT", "NO_BINDING"] and "current intent hash: (no intent)" in out
+
+
+def test_a_second_write_to_the_intent_after_binding_gives_intent_rewritten_and_hash_mismatch(run, fake, db):
+    ritm = approved_ticket(run, fake)
+    assert vrun(run, db, "--bind")[0] == 0
+    fake.tables["sys_audit"].append({"sys_id": hid("w2"), "tablename": "sc_req_item", "documentkey": ritm["sys_id"], "fieldname": "u_proposed_intent",
+                                     "newvalue": "x", "user": AGENT[0], "sys_created_on": "2026-11-22 12:30:00"})  # fmt: skip
+    ritm["u_proposed_intent"] = canonical_json(Intent.model_validate({
+        "schema_version": 1, "ticket": ritm["sys_id"],
+        "items": [{"request_type": "sg_port", "security_group": "sg-web", "direction": "ingress", "protocol": "tcp", "port": 22, "cidr": "10.20.0.0/16"}],
+    }))  # fmt: skip
+    code, out, _ = vrun(run, db)
+    assert code == 1 and reason_codes(out) == ["INTENT_REWRITTEN", "HASH_MISMATCH", "POST_APPROVAL_CHANGE"]
+    assert f"current intent hash: {intent_hash_of(ritm)}" in out and "current intent hash: " + stored(db, ritm).bound_hash not in out
+
+
+def test_a_rewrite_that_leaves_the_same_hash_still_gives_intent_rewritten(run, fake, db):
+    ritm = approved_ticket(run, fake)
+    assert vrun(run, db, "--bind")[0] == 0
+    fake.tables["sys_audit"].append({"sys_id": hid("w3"), "tablename": "sc_req_item", "documentkey": ritm["sys_id"], "fieldname": "u_proposed_intent",
+                                     "newvalue": "x", "user": ANITA[0], "sys_created_on": "2026-11-22 12:30:00"})  # fmt: skip
+    code, out, _ = vrun(run, db)
+    assert code == 1 and reason_codes(out) == ["INTENT_REWRITTEN", "POST_APPROVAL_CHANGE"]
+
+
+def test_a_rewrite_that_leaves_no_audit_event_gives_hash_mismatch_alone(run, fake, db):
+    ritm = approved_ticket(run, fake)
+    assert vrun(run, db, "--bind")[0] == 0
+    ritm["u_proposed_intent"] = ritm["u_proposed_intent"].replace("443", "22")
+    assert reason_codes(vrun(run, db)[1]) == ["HASH_MISMATCH"]
+
+
+def test_a_comment_after_binding_makes_the_next_verify_fail(run, fake, db):
+    ritm = approved_ticket(run, fake)
+    assert vrun(run, db, "--bind")[0] == 0
+    fake.tables["sys_journal_field"].append({"sys_id": hid("c9"), "element_id": ritm["sys_id"], "element": "comments", "value": SECRET_TEXT,
+                                             "sys_created_by": ANITA[0], "sys_created_on": "2026-11-22 13:00:00"})  # fmt: skip
+    code, out, _ = vrun(run, db)
+    assert code == 1 and reason_codes(out) == ["POST_APPROVAL_CHANGE"] and SECRET_TEXT not in out
+
+
+# ----- verify without --bind writes nothing at all -----
+
+
+def test_verify_without_bind_leaves_the_store_unchanged_byte_for_byte(run, fake, db):
+    approved_ticket(run, fake)
+    assert vrun(run, db, "--bind")[0] == 0
+    before, mtime, listing = sha(db), db.stat().st_mtime_ns, sorted(p.name for p in db.parent.iterdir())
+    for _ in range(3):
+        vrun(run, db)
+    assert sha(db) == before and db.stat().st_mtime_ns == mtime and sorted(p.name for p in db.parent.iterdir()) == listing
+
+
+def test_verify_without_bind_creates_neither_the_file_nor_the_directory(run, fake, db):
+    approved_ticket(run, fake)
+    code, out, _ = vrun(run, db)
+    assert code == 1 and "binding: none" in out
+    assert not db.exists() and not db.parent.exists()
+
+
+def test_a_verdict_that_fails_does_not_touch_the_store_either(run, fake, db):
+    approved_ticket(run, fake)
+    vrun(run, db, "--bind")
+    before = sha(db)
+    fake.tables["sys_journal_field"].append({"sys_id": hid("c10"), "element_id": fake.tables["sc_req_item"][-1]["sys_id"], "element": "comments",
+                                             "value": "x", "sys_created_by": ANITA[0], "sys_created_on": "2026-11-22 13:00:00"})  # fmt: skip
+    assert vrun(run, db)[0] == 1 and sha(db) == before
+
+
+def test_nothing_is_sent_to_servicenow_with_a_method_other_than_get(run, fake, db):
+    approved_ticket(run, fake)
+    fake.requests.clear()
+    fake.writes.clear()
+    vrun(run, db)
+    vrun(run, db, "--bind")
+    vrun(run, db)
+    assert fake.requests and methods(fake) == {"GET"} and fake.writes == []
+
+
+def test_verify_never_reads_the_clock(run, fake, db, monkeypatch):
+    approved_ticket(run, fake)
+
+    def forbidden():
+        raise AssertionError("a plain verify must not read the clock")
+
+    monkeypatch.setattr(live, "_utcnow", forbidden)
+    assert vrun(run, db)[0] == 1  # fails with NO_BINDING, but without ever asking what time it is
+
+
+# ----- --bind: only the local store, only vetted tickets, the clock at the boundary -----
+
+
+def test_bind_reads_the_clock_once_at_the_boundary_and_passes_it_in(run, fake, db, monkeypatch):
+    ritm = approved_ticket(run, fake)
+    ticks = []
+
+    def clock():
+        ticks.append(1)
+        return BIND_TIME
+
+    monkeypatch.setattr(live, "_utcnow", clock)
+    assert vrun(run, db, "--bind")[0] == 0
+    assert len(ticks) == 1 and stored(db, ritm).bound_at == BIND_TIME
+
+
+def test_bind_writes_nothing_to_servicenow(run, fake, db):
+    approved_ticket(run, fake)
+    fake.requests.clear()
+    fake.writes.clear()
+    assert vrun(run, db, "--bind")[0] == 0
+    assert methods(fake) == {"GET"} and fake.writes == []
+
+
+@pytest.mark.parametrize("make", [
+    lambda f: f.make_test_ticket("RITM0010100", approval=False, short="Request an inbound port"),  # a real ticket, no marker
+    lambda f: f.make_test_ticket("RITM0010100", approval=False, user=RAVI[0]),  # marker, but not the demo requester's
+    lambda f: f.make_test_ticket("RITM0010100", approval=False, short="open 443 [IG-TEST]"),  # marker not at the start
+])  # fmt: skip
+def test_bind_works_only_on_tickets_the_tool_vets_and_never_touches_the_store_otherwise(run, fake, db, make):
+    make(fake)
+    code, _, err = vrun(run, db, "--bind")
+    assert code == 1 and "not a ticket this tool created" in err
+    assert not db.exists() and not db.parent.exists()
+
+
+def test_a_plain_verify_of_a_ticket_the_tool_did_not_create_is_allowed_because_it_only_reads(run, fake, db):
+    fake.make_test_ticket("RITM0010100", approval=False, short="Request an inbound port")
+    code, out, _ = vrun(run, db)
+    assert code == 1 and "verdict: FAIL" in out and fake.writes == []
+
+
+@pytest.mark.parametrize("change,expected", [
+    (lambda f, r: f.row("sys_user", f.ids[ANITA[0]]).update(manager=""), "APPROVER_NOT_MANAGER"),
+    (lambda f, r: [a.update(user="priya.someone") for a in f.tables["sys_audit"] if a["tablename"] == "sysapproval_approver"], "DELEGATED"),
+])  # fmt: skip
+def test_a_refused_bind_prints_the_reasons_and_exits_1_and_binds_nothing(run, fake, db, change, expected):
+    ritm = approved_ticket(run, fake)
+    change(fake, ritm)
+    code, out, err = vrun(run, db, "--bind")
+    assert code == 1 and f"not bound: {expected}" in out
+    assert "bound in" not in out and "after binding" not in out
+    assert stored(db, ritm) is None
+
+
+def test_bind_refuses_when_the_intent_was_written_twice(run, fake, db):
+    ritm = approved_ticket(run, fake)
+    fake.tables["sys_audit"].append({"sys_id": hid("w4"), "tablename": "sc_req_item", "documentkey": ritm["sys_id"], "fieldname": "u_proposed_intent",
+                                     "newvalue": "x", "user": "anita.verma", "sys_created_on": "2026-11-22 11:45:00"})  # fmt: skip
+    code, out, _ = vrun(run, db, "--bind")
+    assert code == 1 and "not bound: INTENT_REWRITTEN" in out and stored(db, ritm) is None
+
+
+def test_binding_again_with_the_same_intent_is_a_no_op_and_keeps_the_first_time(run, fake, db, monkeypatch):
+    ritm = approved_ticket(run, fake)
+    monkeypatch.setattr(live, "_utcnow", lambda: BIND_TIME)
+    assert vrun(run, db, "--bind")[0] == 0
+    monkeypatch.setattr(live, "_utcnow", lambda: BIND_TIME + timedelta(hours=3))
+    code, out, _ = vrun(run, db, "--bind")
+    assert code == 0 and "after binding: PASS" in out and stored(db, ritm).bound_at == BIND_TIME
+
+
+def test_binding_again_with_a_different_intent_conflicts_and_changes_nothing(run, fake, db):
+    ritm = approved_ticket(run, fake)
+    assert vrun(run, db, "--bind")[0] == 0
+    before = stored(db, ritm)
+    ritm["u_proposed_intent"] = ritm["u_proposed_intent"].replace("443", "22")  # a different intent, no audit event
+    code, out, _ = vrun(run, db, "--bind")
+    assert code == 1 and "not bound: the ticket is already bound to a different intent" in out
+    assert stored(db, ritm) == before
+
+
+# ----- the output: no ticket text, no credentials, no intent body -----
+
+
+def test_the_output_has_no_ticket_text_no_credentials_and_no_intent_body(run, fake, db):
+    approved_ticket(run, fake)
+    outputs = [vrun(run, db), vrun(run, db, "--bind"), vrun(run, db)]
+    blob = "\n".join(o + e for _, o, e in outputs)
+    assert not any(secret in blob for secret in SECRETS)
+    for body in ("sg-web", "10.20.0.0", "ingress", "request_type"):
+        assert body not in blob
+
+
+# ----- errors and set-up -----
+
+
+def test_a_malformed_or_unknown_ticket_number_is_refused(run, fake, db):
+    assert vrun(run, db, number="RITM1^ORsys_idISNOTEMPTY")[0] == 1
+    assert vrun(run, db, number="RITM0099999")[0] == 1
+    assert not db.exists()
+
+
+def test_a_tampered_binding_store_is_an_error_not_a_verdict(run, fake, db):
+    approved_ticket(run, fake)
+    assert vrun(run, db, "--bind")[0] == 0
+    sqlite3.connect(db, isolation_level=None).execute("DROP TRIGGER bindings_no_update")
+    for extra in ((), ("--bind",)):
+        code, out, err = vrun(run, db, *extra)
+        assert code == 1 and "binding store" in err and "verdict:" not in out
+
+
+def test_a_plain_verify_needs_neither_the_requester_nor_the_admin_account(run, fake, db):
+    approved_ticket(run, fake)
+    env = dict(SERVICENOW_REQUESTER_USERNAME=None, SERVICENOW_REQUESTER_PASSWORD=None,
+               SERVICENOW_ADMIN_USERNAME=None, SERVICENOW_ADMIN_PASSWORD=None)  # fmt: skip
+    code, out, _ = vrun(run, db, **env)
+    assert code == 1 and reason_codes(out) == ["NO_BINDING"]
+    code, _, err = vrun(run, db, "--bind", **env)  # binding needs the demo requester to vet the ticket
+    assert code == 2 and "SERVICENOW_REQUESTER_USERNAME" in err and not db.exists()
+
+
+def test_the_mode_line_says_what_may_be_written(run, fake, db):
+    approved_ticket(run, fake)
+    assert "mode: read-only (nothing is written anywhere)" in vrun(run, db)[1]
+    assert "local write to the binding store only" in vrun(run, db, "--bind")[1]
+
+
+def test_verify_has_no_apply_option_and_the_default_store_is_the_git_ignored_one():
+    with pytest.raises(SystemExit):
+        live.build_parser().parse_args(["verify", "RITM0010100", "--apply"])
+    parsed = live.build_parser().parse_args(["verify", "RITM0010100"])
+    assert parsed.bind is False and parsed.bindings_db is None
+    assert live.DEFAULT_PATH.as_posix() == "data/bindings.db"

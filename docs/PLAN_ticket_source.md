@@ -181,6 +181,35 @@ fixture with an approval carries exactly one agent write of the intent in its hi
 before the decision), and a twelfth fixture, `no_approval_yet`, models a ticket with no approval record and no
 intent. Note: `smoke` still prints only the post-approval blocking events, not the verdict.
 
+**Session 5c: `live verify RITM [--bind]`.** The verdict as a command, for the live tool.
+
+- It builds the evidence through `collect.py` and the existing adapter (reads only, as the agent and the evidence
+  account), runs `verify_approval` and prints: `verdict: PASS` or `FAIL` with each reason code, the current intent hash
+  (recomputed from the stored intent, never read from the on-ticket field), the approval records (state, approver,
+  decision time, decider) and the binding that exists, if any. It never prints ticket text or the intent body.
+- Exit code: 0 only when the verdict is PASS; 1 otherwise (a verdict that fails, a refused bind, a refusal, an error);
+  2 for a configuration problem. A ticket that is approved but not bound yet therefore exits 1 with NO_BINDING.
+- Without `--bind` it writes nothing at all, anywhere. The binding store is opened by `ReadOnlyBindingStore`: the
+  database is opened read-only, nothing is created (not the directory, not the file, not the schema) and a missing file
+  simply means that nothing is bound. Tests compare the file's hash and modification time before and after.
+- With `--bind` it writes ONLY to the local binding store (`data/bindings.db`, or `--bindings-db PATH`), never to
+  ServiceNow: the only requests it sends are GETs. The ticket must be one the tool vets as its own ("[IG-TEST]" prefix,
+  the item, the demo requester); that check comes BEFORE the store is opened, so an unvetted ticket never creates the
+  file. The clock is read in one place, at this command's boundary (`_utcnow()`), and passed to `bind()`; the store
+  and the collector never read it (a test scans both). If `bind` refuses (`BindingRefused`) or conflicts, the reasons
+  are printed and the exit code is 1. After a successful bind the verdict is run again and printed as "after binding".
+- A plain verify of a ticket the tool did not create is allowed, because it only reads; binding is not.
+- A changed binding-store schema is an error ("the binding store: ..."), never a verdict.
+
+Assumptions made in 5c:
+18. Exit code 1 for any verdict that is not PASS, including the normal "approved but not yet bound" state.
+19. `--bind` binds the ticket and also prints the second verdict; if that second verdict is not PASS (something changed
+    between the two reads) the exit code is 1 although the binding was recorded.
+20. `verify` needs only the agent account (and the evidence account, which defaults to the agent); `--bind` also needs
+    the demo requester's name to vet the ticket.
+21. The default store path is relative to the working directory (`data/bindings.db`); a different directory means a
+    different store. Use `--bindings-db` to be explicit.
+
 Assumptions made in 5a (each is a decision to confirm):
 1. `REQUESTER_NOT_REQUESTED_FOR` was added to the list of codes you gave, because the plan's v1 rule ("block any ticket
    where opened_by is not requested_for") had no code.

@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import ValidationError
 
+from intentguard.collect import collect_evidence
 from intentguard.config import ConfigError, LiveSettings, load_live_settings
 from intentguard.intent import canonical_json, intent_hash, parse_intent_json, safe_error_summary
 from intentguard.intent.schema import Intent
@@ -47,6 +48,15 @@ from intentguard.ticket_source import (
 from intentguard.ticket_source.servicenow import ServiceNowTickets
 from intentguard.ticket_source.snow_api import ApiProblem, error_text, q, table_get
 from intentguard.ticket_source.states import can_transition, parse_ig_state, ritm_state_for
+from intentguard.verifier.approval import ApprovalEvidence, Verdict, verify_approval
+from intentguard.verifier.bindings import (
+    DEFAULT_PATH,
+    BindingConflict,
+    BindingError,
+    BindingRefused,
+    BindingStore,
+    ReadOnlyBindingStore,
+)
 from intentguard.verifier.post_approval import approver_of_record, blocking_events
 
 MARKER = "[IG-TEST]"
@@ -211,9 +221,11 @@ def _short(value, limit: int = 30) -> str:
 
 
 class Live:
-    def __init__(self, settings: LiveSettings, *, apply: bool, transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, settings: LiveSettings, *, apply: bool, transport: httpx.BaseTransport | None = None,
+                 bindings_path: str | Path = DEFAULT_PATH) -> None:  # fmt: skip
         self.s = settings
         self.apply = apply
+        self.bindings_path = Path(bindings_path)
         self.guard = Guard(settings.ticket.instance_url)
         guarded = GuardedTransport(transport or httpx.HTTPTransport(), self.guard)
         self.client = LiveClient(settings.ticket.instance_url, settings.ticket.http_timeout_seconds, guarded)
@@ -500,6 +512,69 @@ class Live:
         except TicketSourceError as problem:
             raise LiveError(f"adapter: {problem}") from None
         self.say(f"\nwritten as {self.s.agent[0]} and read back identical: True")
+
+    # ----- verify -----
+
+    def _evidence(self, ref: TicketRef, store) -> ApprovalEvidence:
+        return self._read(lambda: collect_evidence(self.tickets, store, ref, agent_user_name=self.s.ticket.username))
+
+    @staticmethod
+    def _current_hash(evidence: ApprovalEvidence) -> str:
+        text = evidence.intent_text
+        if text is None or not text.strip():
+            return "(no intent)"
+        try:
+            return intent_hash(parse_intent_json(text))
+        except Exception:  # noqa: BLE001 - what does not parse is reported as such, never echoed
+            return "(the intent does not parse)"
+
+    def _print_verdict(self, evidence: ApprovalEvidence, verdict: Verdict, heading: str = "verdict") -> None:
+        """Reason codes, the current intent hash, the approver and decision time, the stored binding. No ticket text."""
+        self.say(f"{heading}: {'PASS' if verdict.passed else 'FAIL'}")
+        for reason in verdict.reasons:
+            self.say(f"  {reason.value}")
+        self.say(f"current intent hash: {self._current_hash(evidence)}")
+        if not evidence.approvals:
+            self.say("approval: none")
+        for record in evidence.approvals:
+            when = record.decided_at.isoformat() if record.decided_at else "(unknown)"
+            self.say(f"approval: {record.state.value} by approver {record.approver.user_name}, decided at {when} by {record.decided_by or '(unknown)'}")
+        bound = evidence.binding
+        if bound is None:
+            self.say("binding: none")
+        else:
+            self.say(f"binding: hash {bound.bound_hash}, approver {bound.approver_user_name}, decided at {bound.decided_at.isoformat()}, "
+                     f"bound at {bound.bound_at.isoformat()}")  # fmt: skip
+
+    def verify(self, number: str, bind: bool) -> bool:
+        """Verify a ticket's approval. Read-only against ServiceNow. Without `bind` it writes nothing at all (the store
+        is opened read-only and is not even created). With `bind` it writes ONLY to the local binding store, never to
+        ServiceNow, and only for a ticket this tool vetted. Returns True when the (final) verdict is PASS."""
+        row = self.ritm(number, self.s.agent)
+        ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
+        if bind:  # the ownership check comes first: an unvetted ticket never gets as far as the store
+            self.vet_ticket(self._read(lambda: self.tickets.get_ticket(ref)))
+        store = BindingStore(self.bindings_path) if bind else ReadOnlyBindingStore(self.bindings_path)
+        with store:
+            evidence = self._evidence(ref, store)
+            verdict = verify_approval(evidence)
+            self._print_verdict(evidence, verdict)
+            if not bind:
+                return verdict.passed
+            try:
+                bound = store.bind(evidence, _utcnow())  # the clock is read here, at the boundary, and passed in
+            except BindingRefused as problem:
+                self.say(f"\nnot bound: {', '.join(r.value for r in problem.reasons)}")
+                return False
+            except BindingConflict as problem:
+                self.say(f"\nnot bound: {problem}")
+                return False
+            self.say(f"\nbound in {self.bindings_path}: hash {bound.bound_hash}, bound at {bound.bound_at.isoformat()}")
+            self.say("(only the local store was written; nothing was sent to ServiceNow)\n")
+            after = self._evidence(ref, store)
+            final = verify_approval(after)
+            self._print_verdict(after, final, "after binding")
+            return final.passed
 
     # ----- note -----
 
@@ -961,6 +1036,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--events-after-approval", action="store_true")
     p = command("flowcheck", "read-only diagnosis of the flow's published version and executions", writes=False)
     p.add_argument("--execution", default=DEFAULT_EXECUTION, metavar="SYS_ID", help="sys_flow_context sys_id to inspect")
+    p = command("verify", "verify a ticket's approval (read-only; --bind also records the binding locally)", writes=False, number=True)
+    p.add_argument("--bind", action="store_true", help="record the binding in the local store (never in ServiceNow)")
+    p.add_argument("--bindings-db", default=None, metavar="PATH", help=f"the binding store (default {DEFAULT_PATH.as_posix()})")
     command("note", "post a fixed IntentGuard work note as the agent (the text is not an input)", number=True)
     p = command("set-state", "write u_ig_state (and the mapped RITM state) as the agent account", number=True)
     p.add_argument("state", choices=[s.value for s in IGState], help="the new IntentGuard state")
@@ -980,9 +1058,13 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
         print(f"Configuration problem: {problem}", file=sys.stderr)
         return 2
     apply = bool(getattr(args, "apply", False))
-    live = Live(settings, apply=apply, transport=transport)
-    mode = "read-only" if args.command in ("smoke", "flowcheck") else ("APPLY (changes will be made)" if apply else "DRY RUN (no changes)")
+    live = Live(settings, apply=apply, transport=transport, bindings_path=getattr(args, "bindings_db", None) or DEFAULT_PATH)
+    if args.command == "verify":
+        mode = "read-only, plus a local write to the binding store only (--bind)" if args.bind else "read-only (nothing is written anywhere)"
+    else:
+        mode = "read-only" if args.command in ("smoke", "flowcheck") else ("APPLY (changes will be made)" if apply else "DRY RUN (no changes)")
     print(f"IntentGuard live tool: {args.command}\ninstance: {settings.ticket.instance_url}\nmode: {mode}\n")
+    passed = True
     try:
         if args.command == "prepare":
             live.prepare(args.clear_stray, args.flow_field)
@@ -1000,6 +1082,8 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
             live.note(args.number)
         elif args.command == "set-state":
             live.set_state(args.number, IGState(args.state), args.rejected)
+        elif args.command == "verify":
+            passed = live.verify(args.number, args.bind)
         else:
             live.cleanup()
     except ConfigError as problem:
@@ -1008,13 +1092,16 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
     except GuardViolation as problem:
         print(f"BLOCKED BY GUARD: {problem}", file=sys.stderr)
         return 1
+    except BindingError as problem:
+        print(f"ERROR: the binding store: {problem}", file=sys.stderr)
+        return 1
     except Refused as problem:
         print(f"REFUSED: {problem}", file=sys.stderr)
         return 1
     except LiveError as problem:
         print(f"ERROR: {problem}", file=sys.stderr)
         return 1
-    return 0
+    return 0 if passed else 1  # only verify can fail without an error: it exits 1 unless the verdict is PASS
 
 
 if __name__ == "__main__":

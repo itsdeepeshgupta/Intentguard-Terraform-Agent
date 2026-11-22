@@ -83,7 +83,58 @@ def _normal(sql: str) -> str:
     return " ".join(sql.split())
 
 
-class BindingStore:
+class _Reader:
+    """What reading needs: the schema check and get(). Shared by the store that may write and the one that cannot."""
+
+    _conn: sqlite3.Connection | None
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def _check_schema(self) -> None:
+        if self._conn is None:
+            return
+        rows = {name: sql for name, sql in self._conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE name LIKE 'bindings%'")}  # fmt: skip
+        if set(rows) != set(_SCHEMA) or any(_normal(rows[n] or "") != _normal(_SCHEMA[n]) for n in _SCHEMA):
+            raise BindingStoreTampered("the binding table or one of its triggers is not what this module created")
+
+    def get(self, ticket_sys_id: str) -> Binding | None:
+        if not isinstance(ticket_sys_id, str) or not _SYS_ID.fullmatch(ticket_sys_id):
+            raise ValueError("ticket_sys_id must be 32 lowercase hex characters")
+        if self._conn is None:  # no database file: nothing was ever bound
+            return None
+        self._check_schema()
+        row = self._conn.execute(
+            "SELECT ticket_sys_id, intent_hash, approver_user_name, decided_at, bound_at FROM bindings WHERE ticket_sys_id = ?",
+            (ticket_sys_id,)).fetchone()  # fmt: skip
+        if row is None:
+            return None
+        return Binding(row[0], row[1], row[2], _parse(row[3]), _parse(row[4]))
+
+
+class ReadOnlyBindingStore(_Reader):
+    """Reads the bindings and can never change anything: the database is opened read-only, nothing is created (not the
+    directory, not the file, not the schema), and a missing file simply means that nothing is bound. This is what a
+    plain verification uses, so that verifying writes nothing at all."""
+
+    def __init__(self, path: str | Path = DEFAULT_PATH) -> None:
+        path = Path(path)
+        if not path.is_file():
+            self._conn = None
+            return
+        self._conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+        self._check_schema()
+
+
+class BindingStore(_Reader):
     def __init__(self, path: str | Path = DEFAULT_PATH) -> None:
         self._path = Path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,32 +147,6 @@ class BindingStore:
                 self._conn.execute(sql)
             self._conn.execute("COMMIT")
         self._check_schema()
-
-    def close(self) -> None:
-        self._conn.close()
-
-    def __enter__(self) -> "BindingStore":
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.close()
-
-    def _check_schema(self) -> None:
-        rows = {name: sql for name, sql in self._conn.execute(
-            "SELECT name, sql FROM sqlite_master WHERE name LIKE 'bindings%'")}  # fmt: skip
-        if set(rows) != set(_SCHEMA) or any(_normal(rows[n] or "") != _normal(_SCHEMA[n]) for n in _SCHEMA):
-            raise BindingStoreTampered("the binding table or one of its triggers is not what this module created")
-
-    def get(self, ticket_sys_id: str) -> Binding | None:
-        if not isinstance(ticket_sys_id, str) or not _SYS_ID.fullmatch(ticket_sys_id):
-            raise ValueError("ticket_sys_id must be 32 lowercase hex characters")
-        self._check_schema()
-        row = self._conn.execute(
-            "SELECT ticket_sys_id, intent_hash, approver_user_name, decided_at, bound_at FROM bindings WHERE ticket_sys_id = ?",
-            (ticket_sys_id,)).fetchone()  # fmt: skip
-        if row is None:
-            return None
-        return Binding(row[0], row[1], row[2], _parse(row[3]), _parse(row[4]))
 
     def bind(self, evidence: ApprovalEvidence, now: datetime) -> Binding:
         """Record what was approved, if every check other than the binding ones holds.

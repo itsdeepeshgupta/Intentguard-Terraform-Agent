@@ -293,3 +293,90 @@ def test_verifying_never_writes_to_the_store(store, path):
     before = raw(path).execute("SELECT * FROM bindings").fetchall()
     verify_approval(evidence(binding=store.get(TICKET), events=(comment("anita"),)))
     assert raw(path).execute("SELECT * FROM bindings").fetchall() == before
+
+
+# ----- The read-only store: reading never writes, creates or changes anything -----
+
+import hashlib  # noqa: E402
+
+from intentguard.verifier.bindings import ReadOnlyBindingStore  # noqa: E402
+
+
+def file_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_a_missing_database_means_nothing_is_bound_and_nothing_is_created(tmp_path):
+    missing = tmp_path / "not" / "there" / "bindings.db"
+    with ReadOnlyBindingStore(missing) as reader:
+        assert reader.get(TICKET) is None
+    assert not missing.exists() and not missing.parent.exists()  # neither the file nor its directory
+
+
+def test_the_read_only_store_reads_what_the_writable_one_bound(path):
+    with BindingStore(path) as writer:
+        bound = writer.bind(clean(), NOW)
+    with ReadOnlyBindingStore(path) as reader:
+        assert reader.get(TICKET) == bound and reader.get("a" * 32) is None
+
+
+def test_reading_leaves_the_file_byte_for_byte_unchanged(path):
+    with BindingStore(path) as writer:
+        writer.bind(clean(), NOW)
+    before, mtime = file_hash(path), path.stat().st_mtime_ns
+    with ReadOnlyBindingStore(path) as reader:
+        for _ in range(5):
+            reader.get(TICKET)
+            reader.get("b" * 32)
+    assert file_hash(path) == before and path.stat().st_mtime_ns == mtime
+    assert sorted(p.name for p in path.parent.iterdir()) == ["bindings.db"]  # no journal or temporary file left behind
+
+
+def test_the_read_only_store_cannot_write_even_with_raw_sql(path):
+    with BindingStore(path) as writer:
+        writer.bind(clean(), NOW)
+    before = file_hash(path)
+    with ReadOnlyBindingStore(path) as reader:
+        assert not hasattr(reader, "bind")
+        for statement in ("INSERT INTO bindings VALUES ('" + "d" * 32 + "', '" + "a" * 64 + "', 'x', '2026-11-20T10:00:00Z', '2026-11-20T10:00:00Z')",
+                          "UPDATE bindings SET approver_user_name = 'mallory'", "DELETE FROM bindings", "DROP TABLE bindings",
+                          "DROP TRIGGER bindings_no_update", "CREATE TABLE sneaky (x)"):  # fmt: skip
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                reader._conn.execute(statement)
+    assert file_hash(path) == before
+
+
+def test_the_read_only_store_detects_a_changed_schema_too(path):
+    with BindingStore(path):
+        pass
+    raw(path).execute("DROP TRIGGER bindings_no_delete")
+    with pytest.raises(BindingStoreTampered):
+        ReadOnlyBindingStore(path)
+
+
+def test_the_read_only_store_validates_the_id_even_without_a_database(tmp_path):
+    with ReadOnlyBindingStore(tmp_path / "none.db") as reader:
+        for bad in ("", "x", "A" * 32, None, 5, "a'; DROP TABLE bindings; --"):
+            with pytest.raises(ValueError):
+                reader.get(bad)
+
+
+def test_the_verdict_collector_works_with_either_store_and_gives_the_same_binding(path):
+    with BindingStore(path) as writer:
+        writer.bind(clean(), NOW)
+        from_writer = writer.get(TICKET)
+    with ReadOnlyBindingStore(path) as reader:
+        assert reader.get(TICKET) == from_writer
+
+
+def test_neither_the_store_nor_the_collector_reads_the_clock():
+    import ast
+    from pathlib import Path
+
+    from intentguard import collect
+    from intentguard.verifier import bindings
+
+    for module in (bindings, collect):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        called = {n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "") for n in ast.walk(tree) if isinstance(n, ast.Call)}
+        assert not called & {"now", "utcnow", "today", "time", "monotonic", "perf_counter"}, (module.__name__, called)
