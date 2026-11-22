@@ -635,3 +635,226 @@ def test_a_refused_write_reports_the_status_without_credentials(run, fake, monke
     code, out, err = run("approve", "RITM0010100", "--apply")
     assert code == 1 and "access denied (403)" in err
     assert not any(secret in out + err for secret in SECRETS + (RAVI[0] + "'",))
+
+
+# ----- flowcheck (read-only) -----
+
+
+def flowcheck(run, *extra):
+    code, out, err = run("flowcheck", *extra)
+    return code, out + err
+
+
+def section(out: str, number: int) -> str:
+    start = out.index(f"\n{number}. ")
+    nxt = out.find(f"\n{number + 1}. ", start)
+    return out[start:] if nxt == -1 else out[start:nxt]
+
+
+def numbered(part: str) -> list[str]:
+    return [line.split("  [")[0].strip() for line in part.splitlines() if line.startswith("    ") and line.strip()[:2] in ("1.", "2.", "3.")]
+
+
+def test_flowcheck_shows_the_flow_record_and_its_snapshot_pointers(run, fake):
+    code, out = flowcheck(run)
+    part = section(out, 1)
+    assert code == 0
+    assert "status=draft" in part and "active=true" in part
+    assert f"master_snapshot -> sys_hub_flow_snapshot: sys_id={fake.snap_pub}" in part and "status=published" in part
+    assert f"latest_snapshot -> sys_hub_flow_snapshot: sys_id={fake.snap_latest}" in part
+    assert f"published snapshot: {fake.snap_pub} (master_snapshot)" in part
+
+
+def test_flowcheck_says_when_there_is_no_published_snapshot(run, fake):
+    fake.row("sys_hub_flow", fake.target_flow_id)["master_snapshot"] = ""
+    _, out = flowcheck(run)
+    assert "published snapshot: none found" in section(out, 1)
+    assert "cannot tell for the published version" in section(out, 3)
+
+
+def test_flowcheck_compares_the_catalog_link_with_the_flow(run, fake):
+    assert "points at the same flow: False" in section(flowcheck(run)[1], 2)  # linked to the legacy flow
+    link_flow(fake)
+    assert "points at the same flow: True" in section(flowcheck(run)[1], 2)
+    fake.row("sc_cat_item", fake.item_id)["flow_designer_flow"] = ""
+    assert "not linked to any flow" in section(flowcheck(run)[1], 2)
+
+
+def test_flowcheck_lists_instances_in_execution_order_with_type_names(run, fake):
+    part = section(flowcheck(run)[1], 3)
+    published, draft = part.split("flow record (the working copy")
+    assert numbered(published) == ["1. Look Up Record", "2. Update Record"]
+    # the logic instance sits between the two actions because of its order value
+    assert numbered(draft) == ["1. Look Up Record", "2. Wait For Condition", "3. Ask For Approval"]
+    assert "sys_hub_flow_logic_instance_v2" in draft
+
+
+def test_flowcheck_says_plainly_that_both_exist_only_in_the_draft(run, fake):
+    part = section(flowcheck(run)[1], 3)
+    assert "Wait For Condition: only in the DRAFT, not in the published version" in part
+    assert "Ask For Approval: only in the DRAFT, not in the published version" in part
+
+
+def test_flowcheck_says_when_they_are_in_the_published_version(run, fake):
+    fake.add_instance("sys_hub_flow_logic_instance_v2", fake.snap_pub, 150, hid("ldef-wait"), "flow_logic_definition")
+    fake.add_instance("sys_hub_action_instance_v2", fake.snap_pub, 160, hid("atype-Ask For Approval"), "action_type")
+    part = section(flowcheck(run)[1], 3)
+    assert "Wait For Condition: PRESENT in the published version" in part
+    assert "Ask For Approval: PRESENT in the published version" in part
+
+
+def test_flowcheck_says_when_they_are_absent_everywhere(run, fake):
+    fake.tables["sys_hub_flow_logic_instance_v2"].clear()
+    fake.tables["sys_hub_action_instance_v2"] = [r for r in fake.tables["sys_hub_action_instance_v2"] if r["order"] != "300"]
+    part = section(flowcheck(run)[1], 3)
+    assert "Wait For Condition: absent from both" in part and "Ask For Approval: absent from both" in part
+
+
+def test_flowcheck_does_not_claim_absence_when_the_published_snapshot_has_no_readable_instances(run, fake):
+    fake.tables["sys_hub_action_instance_v2"] = [r for r in fake.tables["sys_hub_action_instance_v2"] if r["flow"] != fake.snap_pub]
+    part = section(flowcheck(run)[1], 3)
+    assert "0 instances found" in part and "cannot tell for the published version" in part
+
+
+def test_flowcheck_shows_the_last_three_executions_with_state_error_and_runtime(run, fake):
+    for row in fake.tables["sys_flow_context"]:
+        if row["sys_id"] == fake.EXECUTION:
+            row["error_message"] = "Wait condition skipped: record already approved"
+    part = section(flowcheck(run)[1], 4)
+    lines = [line for line in part.splitlines() if line.startswith("  sys_id=")]
+    assert len(lines) == 3 and "run_time=4" in lines[0] and "<- the execution you named" in lines[0]
+    assert "error_message=Wait condition skipped: record already approved" in lines[0]
+    assert "state=COMPLETE" in lines[1]
+    assert "run_time=1 " not in part and not part.rstrip().endswith("run_time=1")  # the oldest run is not listed
+
+
+def test_flowcheck_reports_an_unknown_execution(run, fake):
+    assert "named execution: not found" in section(flowcheck(run, "--execution", "f" * 32)[1], 4)
+
+
+def test_flowcheck_lists_executed_action_rows_found_through_the_reference_to_the_context(run, fake):
+    part = section(flowcheck(run)[1], 5)
+    assert "sys_flow_log (by context): 2 row(s)" in part
+    assert "name=Look Up Record  state=COMPLETE" in part and "name=Update Record  state=COMPLETE" in part
+    assert "sys_flow_other (by context): 0 row(s)" in part
+
+
+@pytest.mark.parametrize("table", ["sys_flow_context", "sys_hub_flow_snapshot", "sys_flow_log"])
+def test_flowcheck_prints_not_readable_for_a_table_it_cannot_read(run, fake, table):
+    fake.deny.add((ADMIN[0], table))
+    code, out = flowcheck(run)
+    assert code == 0 and f"not readable: {table}" in out
+
+
+def test_flowcheck_stops_cleanly_when_the_flow_table_is_unreadable(run, fake):
+    fake.tables["sys_db_object"] = [r for r in fake.tables["sys_db_object"] if r["name"] != "sys_hub_flow"]
+    code, out = flowcheck(run)
+    assert code == 0 and "not readable: sys_hub_flow" in out and "2. Catalog item link" not in out
+
+
+def test_flowcheck_does_not_guess_a_missing_table(run, fake):
+    fake.tables["sys_db_object"] = [r for r in fake.tables["sys_db_object"] if r["name"] != "sys_flow_context"]
+    out = flowcheck(run)[1]
+    assert "not readable: sys_flow_context (no such table)" in out
+    assert not any(p.endswith("/sys_flow_context") for _, p, _ in fake.requests)
+
+
+def test_flowcheck_never_filters_on_a_column_it_has_not_confirmed(run, fake):
+    """A filter on an unknown column is silently ignored by the instance and returns every row."""
+    fake.tables["sys_dictionary"] = [r for r in fake.tables["sys_dictionary"]
+                                     if not (r["name"] == "sys_hub_action_instance_v2" and r["element"] == "flow")]  # fmt: skip
+    out = flowcheck(run)[1]
+    assert not any(p.endswith("sys_hub_action_instance_v2") for _, p, _ in fake.requests)
+    assert "Look Up Record  [sys_hub_action_instance_v2" not in out
+
+
+def test_flowcheck_falls_back_to_the_flow_name_when_the_context_has_no_flow_column(run, fake):
+    fake.tables["sys_dictionary"] = [r for r in fake.tables["sys_dictionary"]
+                                     if not (r["name"] == "sys_flow_context" and r["element"] == "flow")]  # fmt: skip
+    part = section(flowcheck(run)[1], 4)
+    assert len([line for line in part.splitlines() if line.startswith("  sys_id=")]) == 3
+
+
+def test_flowcheck_reads_inherited_columns(run, fake):
+    # sys_updated_on is defined on the parent table (sys_metadata), not on sys_hub_flow itself
+    assert "sys_updated_on=2026-11-22 10:00:00" in section(flowcheck(run)[1], 1)
+
+
+def test_flowcheck_with_no_such_flow_says_so(run, fake):
+    fake.tables["sys_hub_flow"] = []
+    assert "no record with that name" in flowcheck(run)[1]
+
+
+def test_flowcheck_writes_nothing_and_uses_only_the_admin_account(run, fake):
+    flowcheck(run)
+    assert methods(fake) == {"GET"} and fake.writes == []
+    assert {u for _, _, u in fake.requests} == {ADMIN[0]}
+
+
+def test_flowcheck_output_has_no_passwords_or_ticket_text(run, fake):
+    assert not any(s in flowcheck(run)[1] for s in SECRETS)
+
+
+def test_flowcheck_selects_only_allow_listed_columns(tmp_path):
+    seen = []
+    fake = LiveFake()
+    inner = fake.transport()
+
+    def spy(request):
+        if "sysparm_fields" in request.url.params:
+            seen.append((request.url.path.split("/")[-1], set(request.url.params["sysparm_fields"].split(","))))
+        return inner.handle_request(request)
+
+    assert live.main(["--env-file", write_env(tmp_path), "flowcheck"], transport=httpx.MockTransport(spy)) == 0
+    forbidden = {"payload", "script", "definition", "flow_definition", "source_record", "value", "description"}
+    assert seen and not any(fields & forbidden for _, fields in seen)
+
+
+def test_flowcheck_rejects_a_malformed_execution_id(run, fake):
+    code, out, err = run("flowcheck", "--execution", "x^ORsys_idISNOTEMPTY")
+    assert code == 1 and fake.requests == []
+
+
+def test_flowcheck_needs_the_admin_account(run, fake):
+    code, out, err = run("flowcheck", SERVICENOW_ADMIN_USERNAME=None, SERVICENOW_ADMIN_PASSWORD=None)
+    assert code == 2 and "SERVICENOW_ADMIN_USERNAME" in err
+
+
+def test_the_guard_allows_reading_flow_internals_but_never_writing_them(guard):
+    for table in ("sys_hub_flow", "sys_hub_action_instance_v2", "sys_flow_context", "sys_flow_log", "sys_db_object"):
+        guard.check(req("GET", f"/api/now/table/{table}"))
+    for method in ("PATCH", "DELETE", "POST", "PUT"):
+        for table in ("sys_hub_flow", "sys_flow_context", "sys_hub_action_instance_v2"):
+            with pytest.raises(GuardViolation):
+                guard.check(req(method, f"/api/now/table/{table}/{HEX}", json={"active": "false"}))
+    for table in ("sys_user_has_role", "syshub_flow"):
+        with pytest.raises(GuardViolation):
+            guard.check(req("GET", f"/api/now/table/{table}"))
+
+
+def test_flowcheck_has_no_apply_option():
+    with pytest.raises(SystemExit):
+        live.build_parser().parse_args(["flowcheck", "--apply"])
+
+
+def test_flowcheck_reports_an_unreadable_type_definition_table_instead_of_hiding_names(run, fake):
+    fake.tables["sys_db_object"] = [r for r in fake.tables["sys_db_object"] if r["name"] != "sys_hub_action_type_definition"]
+    out = flowcheck(run)[1]
+    assert "not readable: sys_hub_action_type_definition (no such table)" in out
+
+
+def test_flowcheck_never_selects_a_bulky_column_even_when_the_table_has_one(tmp_path):
+    fake = LiveFake()
+    for table in ("sys_flow_log", "sys_flow_context", "sys_hub_flow", "sys_hub_action_instance_v2"):
+        for element in ("payload", "script", "flow_definition", "source_record", "description"):
+            fake.tables["sys_dictionary"].append({"name": table, "element": element, "internal_type": "string", "reference": ""})
+    seen = []
+    inner = fake.transport()
+
+    def spy(request):
+        if "sysparm_fields" in request.url.params:
+            seen.append(set(request.url.params["sysparm_fields"].split(",")))
+        return inner.handle_request(request)
+
+    assert live.main(["--env-file", write_env(tmp_path), "flowcheck"], transport=httpx.MockTransport(spy)) == 0
+    assert seen and not any(f & {"payload", "script", "flow_definition", "source_record", "description"} for f in seen)

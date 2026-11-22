@@ -165,6 +165,11 @@ Not in this schedule: the other four matchers and the full verifier engine (READ
   tickets it vetted as its own ("[IG-TEST]" prefix, item "Open Inbound Port", demo requester). Each account acts as
   itself; admin is for setup only. Tested against a fake; not yet run on the PDI.
 
+- `flowcheck` (read-only, admin account): diagnoses a flow that finished in about a second without an approval. It
+  discovers table and column names first (sys_db_object, sys_dictionary, inheritance), never filters on an
+  unconfirmed column, prints "not readable: <table>" instead of guessing, and selects only allow-listed columns
+  (no payloads). The guard allows GET on sys_flow* and sys_hub_* tables, never a write.
+
 ### Adapter assumptions that only a live run can confirm (open items)
 
 1. Variables are linked to the RITM through `sc_item_option_mtom` (seen on the PDI), not through a field on

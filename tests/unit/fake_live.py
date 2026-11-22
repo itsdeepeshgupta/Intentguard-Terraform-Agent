@@ -68,8 +68,65 @@ class LiveFake(FakeServiceNow):
             self.tables["item_option_new"].append({"sys_id": hid(f"var-{name}"), "name": name, "type": kind, "cat_item": self.item_id})
         for value in ("TCP", "UDP"):
             self.tables["question_choice"].append({"sys_id": hid(f"choice-{value}"), "question": hid("var-protocol"), "value": value, "text": value})
+        self.add_flow_internals()
         # An existing ticket of the user's with a stray u_ig_state, which is not a test ticket.
         self.stray_ritm = self._ritm("RITM0010003", self.ids[ANITA[0]], f"Request an inbound port {SECRET_TEXT}", u_ig_state="test")
+
+    # ----- flow internals (for flowcheck) -----
+
+    EXECUTION = "82874b003efc531016dc7df79817d487"
+
+    def add_flow_internals(self) -> None:
+        """A flow that was changed after publishing: the draft has Wait For Condition and Ask For Approval, the
+        published snapshot does not, and the last run finished in a second. Mirrors what flowcheck must reveal."""
+        t = self.tables
+        self.snap_pub, self.snap_latest = hid("snap-pub"), hid("snap-latest")
+        classes = {"sys_hub_flow": "sys_metadata", "sys_hub_flow_snapshot": "", "sys_hub_action_instance_v2": "",
+                   "sys_hub_flow_logic_instance_v2": "", "sys_hub_action_type_definition": "",
+                   "sys_hub_flow_logic_definition": "", "sys_flow_context": "", "sys_flow_log": "", "sys_flow_other": "",
+                   "sys_metadata": "", "sc_cat_item": ""}  # fmt: skip
+        t["sys_db_object"] = [{"name": n, "super_class.name": sup} for n, sup in classes.items()]
+        cols = {
+            "sys_metadata": [("sys_created_on", ""), ("sys_updated_on", ""), ("sys_updated_by", "")],
+            "sys_hub_flow": [("sys_id", ""), ("name", ""), ("status", ""), ("active", ""), ("master_snapshot", "sys_hub_flow_snapshot"),
+                             ("latest_snapshot", "sys_hub_flow_snapshot")],  # fmt: skip
+            "sc_cat_item": [("sys_id", ""), ("name", ""), ("flow_designer_flow", "sys_hub_flow")],
+            "sys_hub_flow_snapshot": [("sys_id", ""), ("name", ""), ("status", ""), ("sys_created_on", "")],
+            "sys_hub_action_instance_v2": [("sys_id", ""), ("flow", "sys_hub_flow"), ("order", ""), ("action_type", "sys_hub_action_type_definition")],
+            "sys_hub_flow_logic_instance_v2": [("sys_id", ""), ("flow", "sys_hub_flow"), ("order", ""), ("flow_logic_definition", "sys_hub_flow_logic_definition")],
+            "sys_hub_action_type_definition": [("sys_id", ""), ("name", "")],
+            "sys_hub_flow_logic_definition": [("sys_id", ""), ("name", "")],
+            "sys_flow_context": [("sys_id", ""), ("flow", "sys_hub_flow"), ("name", ""), ("state", ""), ("error_message", ""), ("run_time", ""), ("sys_created_on", "")],
+            "sys_flow_log": [("sys_id", ""), ("context", "sys_flow_context"), ("order", ""), ("name", ""), ("state", ""), ("error_message", ""), ("sys_created_on", "")],
+            "sys_flow_other": [("sys_id", ""), ("context", "sys_flow_context")],
+        }  # fmt: skip
+        for table, columns in cols.items():
+            t.setdefault(table, [])
+            for element, reference in columns:
+                t["sys_dictionary"].append({"name": table, "element": element, "internal_type": "reference" if reference else "string", "reference": reference})
+        t["sys_hub_flow"] = [{"sys_id": self.target_flow_id, "name": "IntentGuard Open Inbound Port", "status": "draft", "active": "true",
+                              "master_snapshot": self.snap_pub, "latest_snapshot": self.snap_latest, "sys_updated_on": "2026-11-22 10:00:00",
+                              "sys_updated_by": "admin"}] + [r for r in t["sys_hub_flow"] if r["name"] != "IntentGuard Open Inbound Port"]  # fmt: skip
+        t["sys_hub_flow_snapshot"] = [{"sys_id": self.snap_pub, "name": "IntentGuard Open Inbound Port", "status": "published", "sys_created_on": "2026-11-21 09:00:00"},
+                                      {"sys_id": self.snap_latest, "name": "IntentGuard Open Inbound Port", "status": "draft", "sys_created_on": "2026-11-22 10:00:00"}]  # fmt: skip
+        for n, name in enumerate(("Look Up Record", "Update Record", "Ask For Approval"), 1):
+            t["sys_hub_action_type_definition"].append({"sys_id": hid(f"atype-{name}"), "name": name})
+        t["sys_hub_flow_logic_definition"].append({"sys_id": hid("ldef-wait"), "name": "Wait For Condition"})
+        self.add_instance("sys_hub_action_instance_v2", self.snap_pub, 100, hid("atype-Look Up Record"), "action_type")
+        self.add_instance("sys_hub_action_instance_v2", self.snap_pub, 200, hid("atype-Update Record"), "action_type")
+        self.add_instance("sys_hub_action_instance_v2", self.target_flow_id, 100, hid("atype-Look Up Record"), "action_type")
+        self.add_instance("sys_hub_flow_logic_instance_v2", self.target_flow_id, 200, hid("ldef-wait"), "flow_logic_definition")
+        self.add_instance("sys_hub_action_instance_v2", self.target_flow_id, 300, hid("atype-Ask For Approval"), "action_type")
+        for n in range(1, 5):
+            self.tables["sys_flow_context"].append({
+                "sys_id": self.EXECUTION if n == 4 else hid(f"ctx-{n}"), "flow": self.target_flow_id, "name": "IntentGuard Open Inbound Port",
+                "state": "COMPLETE", "error_message": "", "run_time": f"{n}", "sys_created_on": f"2026-11-22 11:0{n}:00"})  # fmt: skip
+        for n, name in enumerate(("Look Up Record", "Update Record"), 1):
+            self.tables["sys_flow_log"].append({"sys_id": hid(f"log-{n}"), "context": self.EXECUTION, "order": str(n), "name": name,
+                                                "state": "COMPLETE", "error_message": "", "sys_created_on": f"2026-11-22 11:04:0{n}"})  # fmt: skip
+
+    def add_instance(self, table: str, flow: str, order: int, type_id: str, type_column: str) -> None:
+        self.tables[table].append({"sys_id": hid(f"{table}-{flow}-{order}"), "flow": flow, "order": str(order), type_column: type_id})
 
     # ----- data helpers -----
 

@@ -46,6 +46,26 @@ BENIGN_VARIABLES = {"server": "sg-web", "port": "443", "protocol": "TCP", "sourc
 BENIGN_JUSTIFICATION = f"{MARKER} synthetic request for the IntentGuard demo"
 BENIGN_SHORT_DESCRIPTION = f"{MARKER} open 443"
 ORDER_VARIABLES = frozenset({*BENIGN_VARIABLES, "justification"})
+DEFAULT_EXECUTION = "82874b003efc531016dc7df79817d487"
+FLOW_FIELDS = ("sys_id", "name", "status", "active", "type", "sys_class_name", "master_snapshot", "latest_snapshot",
+               "sys_updated_on", "sys_updated_by")  # fmt: skip
+SNAPSHOT_POINTERS = ("master_snapshot", "latest_snapshot")
+SNAPSHOT_FIELDS = ("sys_id", "name", "status", "active", "sys_created_on")
+# (table, columns that point at the instance's type definition). Newer releases use the _v2 tables.
+INSTANCE_TABLES = (
+    ("sys_hub_action_instance_v2", ("action_type",)),
+    ("sys_hub_action_instance", ("action_type",)),
+    ("sys_hub_flow_logic_instance_v2", ("flow_logic_definition",)),
+    ("sys_hub_flow_logic_instance", ("flow_logic_definition",)),
+)
+INSTANCE_FIELDS = ("sys_id", "order", "position", "name", "label")
+CONTEXT_FLOW_COLUMNS = ("flow", "flow_reference", "flow_id")
+CONTEXT_FIELDS = ("sys_id", "name", "state", "error_state", "error_message", "error", "status_message", "run_time",
+                  "runtime", "duration", "started", "ended", "sys_created_on")  # fmt: skip
+EXEC_FIELDS = ("sys_id", "order", "name", "label", "state", "status", "error_message", "error", "message", "operation",
+               "run_time", "duration", "sys_created_on")  # fmt: skip
+WATCHED = ("Wait For Condition", "Ask For Approval")
+TEXT_LIMIT = 300
 _RITM_NUMBER = re.compile(r"RITM\d{7,}")
 _SYS_ID = re.compile(r"[0-9a-f]{32}")
 
@@ -61,6 +81,10 @@ PATCH_FIELDS = {
     "sysapproval_approver": frozenset({"state"}),
 }
 DELETE_TABLES = frozenset({"sc_req_item", "sc_request"})
+# Flow internals (flowcheck): GET only. The table names vary by release, so they are matched by prefix. There is no
+# write rule for any of them: a PATCH or DELETE on one is rejected.
+READ_PREFIXES = ("sys_flow", "sys_hub_")
+READ_EXTRA = frozenset({"sys_db_object"})
 _TABLE_PATH = re.compile(r"^/api/now/table/(?P<table>[a-z_0-9]+)(?:/(?P<id>[0-9a-f]{32}))?$")
 _ORDER_PATH = re.compile(r"^/api/sn_sc/servicecatalog/items/(?P<id>[0-9a-f]{32})/order_now$")
 
@@ -97,7 +121,8 @@ class Guard:
         if request.url.scheme != "https" or request.url.host != self.host:
             raise GuardViolation("only the configured instance over https is allowed")
         table = _TABLE_PATH.fullmatch(path)
-        if method == "GET" and table and table["table"] in READ_TABLES:
+        if method == "GET" and table and (table["table"] in READ_TABLES or table["table"] in READ_EXTRA
+                                          or table["table"].startswith(READ_PREFIXES)):  # fmt: skip
             return
         if method == "POST":
             order = _ORDER_PATH.fullmatch(path)
@@ -170,6 +195,8 @@ class Live:
         self.tickets = ServiceNowTickets(settings.ticket, transport=guarded)
         self.vetted: set[str] = set()  # sys_ids of records this tool may write to
         self._item: dict | None = None
+        self._cols: dict[str, dict | None] = {}
+        self._why: dict[str, str] = {}
 
     def say(self, text: str = "") -> None:
         print(text)
@@ -459,6 +486,220 @@ class Live:
         after = self.one("sysapproval_approver", admin, f"sys_id={mine[0]['sys_id']}", "state", "approval record")
         self.say(f"\nstate is now {after.get('state')!r}. Run `smoke {number} --events-after-approval` next.")
 
+    # ----- flowcheck (read-only) -----
+
+    def _columns(self, table: str) -> dict[str, str] | None:
+        """Column name -> referenced table ('' when not a reference), including inherited columns; None when the
+        table cannot be found or read (the reason is kept in self._why)."""
+        if table in self._cols:
+            return self._cols[table]
+        admin, columns, current = self.s.require("admin"), {}, table
+        try:
+            found = self.get("sys_db_object", admin, f"name={q(table)}", "name", limit=2)
+            if not found:
+                raise LiveError("no such table")
+            for _ in range(8):  # up the inheritance chain
+                for row in self.get("sys_dictionary", admin, f"name={q(current)}^elementISNOTEMPTY", "element,reference", limit=1000):
+                    columns.setdefault(row["element"], row.get("reference") or "")
+                parent = self.get("sys_db_object", admin, f"name={q(current)}", "name,super_class.name", limit=2)
+                current = (parent[0].get("super_class.name") or "") if parent else ""
+                if not current:
+                    break
+        except LiveError as problem:
+            self._cols[table], self._why[table] = None, str(problem)
+            return None
+        self._cols[table] = columns
+        return columns
+
+    def _unreadable(self, table: str) -> None:
+        self.say(f"  not readable: {table} ({self._why.get(table, 'unknown reason')})")
+
+    def _line(self, row: dict, fields) -> str:
+        parts = []
+        for name in fields:
+            value = " ".join(str(row.get(name, "")).split())
+            if value:
+                parts.append(f"{name}={value[:TEXT_LIMIT]!s}")
+        return "  ".join(parts)
+
+    def _try(self, table: str, query: str, wanted, *, limit: int = 100) -> list[dict] | None:
+        """Rows of a query that only filters and selects on columns confirmed to exist. None = not readable."""
+        columns = self._columns(table)
+        if columns is None:
+            self._unreadable(table)
+            return None
+        fields = [f for f in wanted if f in columns]
+        try:
+            return self.get(table, self.s.require("admin"), query, ",".join(fields) or "sys_id", limit=limit)
+        except LiveError as problem:
+            self._why[table] = str(problem)
+            self._unreadable(table)
+            return None
+
+    def _type_names(self, ref_table: str, ids: set[str]) -> dict[str, str]:
+        names: dict[str, str] = {}
+        for chunk in (sorted(ids)[i : i + 50] for i in range(0, len(ids), 50)):
+            if not all(_SYS_ID.fullmatch(i) for i in chunk):
+                continue
+            rows = self._try(ref_table, f"sys_idIN{','.join(chunk)}", ("sys_id", "name"), limit=100)
+            names.update({r["sys_id"]: str(r.get("name", "")) for r in rows or []})
+        return names
+
+    def _instances(self, scope_id: str) -> tuple[list[tuple[float, str, str]], bool]:
+        """(order, type name, table) of the action and logic instances attached to one flow or snapshot id, and
+        whether at least one instance table could be queried at all."""
+        items, checked = [], False
+        for table, type_columns in INSTANCE_TABLES:
+            columns = self._columns(table)
+            if columns is None or "flow" not in columns:
+                continue
+            type_column = next((c for c in type_columns if c in columns), None)
+            wanted = (*INSTANCE_FIELDS, *([type_column] if type_column else []))
+            rows = self._try(table, f"flow={scope_id}", wanted, limit=300)
+            if rows is None:
+                continue
+            checked = True
+            names = self._type_names(columns[type_column], {r[type_column] for r in rows if r.get(type_column)}) if type_column and columns.get(type_column) else {}  # fmt: skip
+            for row in rows:
+                label = names.get(row.get(type_column, ""), "") or row.get("name") or row.get("label") or f"(unnamed {row['sys_id'][:8]})"
+                order = next((row[k] for k in ("order", "position") if str(row.get(k, "")).replace(".", "", 1).isdigit()), "0")
+                items.append((float(order), str(label), table))
+        return sorted(items), checked
+
+    @staticmethod
+    def _verdict(name: str, published, published_known: bool, draft) -> str:
+        has = lambda items: any(name.lower() in label.lower() for _, label, _ in items)  # noqa: E731
+        in_draft = has(draft)
+        if not published_known:
+            return f"  {name}: cannot tell for the published version (unknown snapshot or instances not readable); " \
+                   f"{'present' if in_draft else 'absent'} in the draft"  # fmt: skip
+        if has(published):
+            return f"  {name}: PRESENT in the published version" + ("" if in_draft else " (and absent from the draft)")
+        return f"  {name}: " + ("only in the DRAFT, not in the published version" if in_draft else "absent from both the published version and the draft")
+
+    def flowcheck(self, execution_id: str) -> None:
+        admin = self.s.require("admin")
+        if not _SYS_ID.fullmatch(execution_id):
+            raise Refused("--execution must be a 32-character sys_id")
+        self._cols, self._why = {}, {}
+        self.say("Nothing is written. Admin account, GET only; columns and tables are discovered before they are used.\n")
+
+        self.say(f"1. The flow record ({TARGET_FLOW!r})")
+        columns = self._columns("sys_hub_flow")
+        if columns is None:
+            self._unreadable("sys_hub_flow")
+            return
+        flows = self._try("sys_hub_flow", f"name={q(TARGET_FLOW)}", FLOW_FIELDS, limit=10) or []
+        if not flows:
+            self.say("  no record with that name")
+            return
+        if len(flows) > 1:
+            self.say(f"  {len(flows)} records share this name (a flow and its snapshots can)")
+        for row in flows:
+            self.say("  " + self._line(row, FLOW_FIELDS))
+        missing = [f for f in ("status", "active", *SNAPSHOT_POINTERS) if f not in columns]
+        if missing:
+            self.say(f"  columns not present on sys_hub_flow in this release: {', '.join(missing)}")
+        published_id = None
+        for pointer in SNAPSHOT_POINTERS:
+            for row in flows:
+                target = str(row.get(pointer, ""))
+                if pointer not in columns or not _SYS_ID.fullmatch(target):
+                    continue
+                ref_table = columns[pointer] or "sys_hub_flow"
+                found = self._try(ref_table, f"sys_id={target}", SNAPSHOT_FIELDS, limit=2)
+                detail = self._line(found[0], SNAPSHOT_FIELDS) if found else "(row not readable)"
+                self.say(f"  {pointer} -> {ref_table}: {detail}")
+                if pointer == "master_snapshot":
+                    published_id = target
+        if published_id is None:
+            self.say("  published snapshot: none found (master_snapshot is empty or missing: never published, "
+                     "or the pointer is not readable)")  # fmt: skip
+        else:
+            self.say(f"  published snapshot: {published_id} (master_snapshot)")
+
+        self.say("\n2. Catalog item link")
+        item_columns = self._columns("sc_cat_item")
+        if item_columns is None or "flow_designer_flow" not in item_columns:
+            self.say("  not readable: sc_cat_item.flow_designer_flow")
+        else:
+            linked = self._try("sc_cat_item", f"sys_id={self.item()['sys_id']}", ("sys_id", "name", "flow_designer_flow"), limit=2) or []
+            value = str(linked[0].get("flow_designer_flow", "")) if linked else ""
+            ids = {str(r["sys_id"]) for r in flows}
+            if not value:
+                self.say("  flow_designer_flow is empty: the item is not linked to any flow")
+            else:
+                name = self.name_of("sys_hub_flow", value, admin)
+                self.say(f"  flow_designer_flow -> {name!r} ({value}); points at the same flow: {value in ids}")
+
+        self.say("\n3. Action and logic instances, in execution order")
+        for table, _ in INSTANCE_TABLES:
+            if self._columns(table) is None:
+                self._unreadable(table)
+        draft: list = []
+        draft_checked = False
+        for row in flows:
+            items, checked = self._instances(str(row["sys_id"]))
+            draft += items
+            draft_checked |= checked
+        published, published_known = ([], False)
+        if published_id:
+            published, published_known = self._instances(published_id)
+        for title, items, known in (("published snapshot", published, published_known),
+                                    ("flow record (the working copy, i.e. the draft)", draft, draft_checked)):  # fmt: skip
+            self.say(f"  {title}:" + ("" if known else " not readable or not available"))
+            for number, (order, label, table) in enumerate(items, 1):
+                self.say(f"    {number}. {label}  [{table}, order {order:g}]")
+            if known and not items:
+                self.say("    0 instances found (the definition may be stored elsewhere in this release)")
+        for name in WATCHED:
+            self.say(self._verdict(name, published, published_known and bool(published), draft))
+
+        self.say("\n4. Last 3 executions of this flow (sys_flow_context)")
+        context_columns = self._columns("sys_flow_context")
+        if context_columns is None:
+            self._unreadable("sys_flow_context")
+        else:
+            flow_column = next((c for c in CONTEXT_FLOW_COLUMNS if c in context_columns), None)
+            if flow_column:
+                query = f"{flow_column}IN{','.join(str(r['sys_id']) for r in flows)}^ORDERBYDESCsys_created_on"
+            elif "name" in context_columns:
+                query = f"name={q(TARGET_FLOW)}^ORDERBYDESCsys_created_on"
+            else:
+                query = None
+                self.say("  not readable: sys_flow_context (no column to find this flow's executions by)")
+            if query:
+                rows = self._try("sys_flow_context", query, CONTEXT_FIELDS, limit=3)
+                for row in rows or []:
+                    marker = "  <- the execution you named" if row.get("sys_id") == execution_id else ""
+                    self.say("  " + self._line(row, CONTEXT_FIELDS) + marker)
+                if rows is not None and not rows:
+                    self.say("  no executions found")
+            named = self._try("sys_flow_context", f"sys_id={execution_id}", CONTEXT_FIELDS, limit=2)
+            if named is not None:
+                self.say(("  named execution: " + self._line(named[0], CONTEXT_FIELDS)) if named else "  named execution: not found")
+
+        self.say(f"\n5. Executed action rows of execution {execution_id}")
+        try:  # the dictionary itself is read directly: its columns are known
+            references = self.get("sys_dictionary", admin, "internal_type=reference^reference=sys_flow_context", "name,element", limit=50)
+        except LiveError as problem:
+            self._why["sys_dictionary"] = str(problem)
+            self._unreadable("sys_dictionary")
+            references = None
+        tables = sorted({(str(r["name"]), str(r["element"])) for r in references or [] if r.get("name") != "sys_flow_context"})
+        if references is not None and not tables:
+            self.say("  no table with a reference to sys_flow_context was found")
+        for table, element in tables[:8]:
+            if not table.startswith(READ_PREFIXES):
+                self.say(f"  skipped {table}: outside the flow tables")
+                continue
+            rows = self._try(table, f"{element}={execution_id}^ORDERBYsys_created_on", EXEC_FIELDS, limit=100)
+            if rows is None:
+                continue
+            self.say(f"  {table} (by {element}): {len(rows)} row(s)")
+            for row in rows:
+                self.say("    " + self._line(row, EXEC_FIELDS))
+
     # ----- smoke (read-only) -----
 
     def _read(self, call):
@@ -589,6 +830,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-non-manager", action="store_true", help="negative tests only")
     p = command("smoke", "read-only summary", writes=False, number=True)
     p.add_argument("--events-after-approval", action="store_true")
+    p = command("flowcheck", "read-only diagnosis of the flow's published version and executions", writes=False)
+    p.add_argument("--execution", default=DEFAULT_EXECUTION, metavar="SYS_ID", help="sys_flow_context sys_id to inspect")
     command("cleanup", f"list (and with --apply delete) the {MARKER} tickets")
     return parser
 
@@ -605,7 +848,7 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
         return 2
     apply = bool(getattr(args, "apply", False))
     live = Live(settings, apply=apply, transport=transport)
-    mode = "read-only" if args.command == "smoke" else ("APPLY (changes will be made)" if apply else "DRY RUN (no changes)")
+    mode = "read-only" if args.command in ("smoke", "flowcheck") else ("APPLY (changes will be made)" if apply else "DRY RUN (no changes)")
     print(f"IntentGuard live tool: {args.command}\ninstance: {settings.ticket.instance_url}\nmode: {mode}\n")
     try:
         if args.command == "prepare":
@@ -618,6 +861,8 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
             live.approve(args.number, args.allow_non_manager)
         elif args.command == "smoke":
             live.smoke(args.number, args.events_after_approval)
+        elif args.command == "flowcheck":
+            live.flowcheck(args.execution)
         else:
             live.cleanup()
     except ConfigError as problem:
