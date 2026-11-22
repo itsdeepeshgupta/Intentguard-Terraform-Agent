@@ -1,7 +1,11 @@
 """ServiceNowTickets: a TicketSource over the ServiceNow Table API.
 
-Session 4b: READ paths only (list_new_tickets, get_ticket, get_changes_since, get_approval). The write paths
-(write_proposed_intent, write_intent_hash, add_work_note, set_state) raise NotImplementedError until Session 4c.
+Session 4b: the READ paths (list_new_tickets, get_ticket, get_changes_since, get_approval).
+Session 4c: the WRITE paths, with the AGENT account only (never the evidence account, never admin):
+set_state (u_ig_state and the mapped RITM state), write_intent_hash (u_intent_hash, display only) and add_work_note
+(an internal work note, never a customer-visible comment). write_proposed_intent is deliberately NOT provided here:
+no write path of this adapter touches u_proposed_intent or a catalog variable. The intent is written, before
+approval, by the guarded live tool (servicenow/live.py propose).
 
 Accounts (all from .env, see config.Settings):
 - the agent account reads the ticket, its variables, users and approval records;
@@ -21,7 +25,7 @@ Rules this module keeps:
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -39,9 +43,10 @@ from intentguard.ticket_source.base import (
     UntrustedText,
     UserRef,
 )
-from intentguard.ticket_source.errors import TicketNotFoundError, TicketSourceError, TransportError
-from intentguard.ticket_source.snow_api import ApiProblem, q, table_get
-from intentguard.ticket_source.states import IGState, parse_ig_state
+from intentguard.ticket_source.base import INTENT_HASH_PATTERN, MAX_FIELD_BYTES
+from intentguard.ticket_source.errors import InvalidTransitionError, TicketNotFoundError, TicketSourceError, TransportError
+from intentguard.ticket_source.snow_api import ApiProblem, error_text, q, table_get
+from intentguard.ticket_source.states import IGState, can_transition, parse_ig_state, ritm_state_for
 
 DEFAULT_CATALOG_ITEMS = ("Open Inbound Port",)
 DEFAULT_ASSIGNMENT_GROUP = "Cloud Infra"
@@ -53,6 +58,11 @@ MAX_PAGES = 25  # 5000 rows; more than that is an error, not a silent cut-off
 IN_CHUNK = 50  # ids per "IN" clause, to keep URLs short
 TIME_MARGIN = timedelta(days=1)  # server-side filter slack; the exact comparison is local
 MAX_NEW_TICKETS = 1000
+
+# The only record and fields the write paths may ever touch. u_proposed_intent, catalog variables and comments are
+# not in this set, so no code path here can write them.
+WRITE_TABLE = "sc_req_item"
+AGENT_WRITE_FIELDS = frozenset({"u_ig_state", "state", "u_intent_hash", "work_notes"})
 
 _SYS_ID = re.compile(r"[0-9a-f]{32}")
 _DELETED_TABLE_SYS_ID = re.compile(r"<table_sys_id>([0-9a-f]{32})</table_sys_id>")  # the only thing read from a payload
@@ -94,7 +104,7 @@ def _chunks(items: Iterable[str]) -> list[list[str]]:
 
 
 class _Client:
-    """GET-only for now. ServiceNow sets a session cookie on a Basic-auth call and then lets it win over the
+    """GET for the reads, PATCH for the agent's own fields. ServiceNow sets a session cookie on a Basic-auth call and then lets it win over the
     credentials of the next call, so cookies are dropped before every request: the agent and evidence accounts
     must never silently act as each other."""
 
@@ -104,14 +114,20 @@ class _Client:
             headers={"Accept": "application/json"},
         )  # fmt: skip
 
-    def get(self, path: str, *, auth: tuple[str, str], params: dict | None = None) -> httpx.Response:
+    def request(self, method: str, path: str, *, auth: tuple[str, str], params: dict | None = None, json=None) -> httpx.Response:  # noqa: A002
         self._client.cookies.clear()
         try:
-            return self._client.get(path, auth=auth, params=params)
+            return self._client.request(method, path, auth=auth, params=params, json=json)
         except httpx.TimeoutException:
             raise ApiProblem("network", "request timed out") from None
         except httpx.HTTPError as exc:
             raise ApiProblem("network", f"could not reach the instance ({type(exc).__name__})") from None
+
+    def get(self, path: str, *, auth: tuple[str, str], params: dict | None = None) -> httpx.Response:
+        return self.request("GET", path, auth=auth, params=params)
+
+    def patch(self, path: str, *, auth: tuple[str, str], json) -> httpx.Response:  # noqa: A002
+        return self.request("PATCH", path, auth=auth, json=json)
 
 
 @dataclass(frozen=True)
@@ -136,7 +152,10 @@ class ServiceNowTickets:
         assignment_group: str = DEFAULT_ASSIGNMENT_GROUP,
         free_text_variables: Collection[str] = DEFAULT_FREE_TEXT_VARIABLES,
         transport: httpx.BaseTransport | None = None,
+        write_gate: Callable[[str, str, dict], None] | None = None,
     ) -> None:
+        """`write_gate(table, sys_id, body)` is called before every write and may raise to refuse it (the live tool
+        uses it to allow only tickets it vetted as its own). The adapter's own field allow-list always applies."""
         self._settings = settings
         self._catalog_items = tuple(catalog_items)
         self._assignment_group = assignment_group
@@ -144,11 +163,13 @@ class ServiceNowTickets:
         self._client = _Client(settings.instance_url, settings.http_timeout_seconds, transport)
         self._agent = (settings.username, settings.password)
         self._evidence = settings.evidence_credentials
+        self._write_gate = write_gate
         self.agent_user = settings.username
 
     # ----- Low-level reads -----
 
-    def _rows(self, table: str, account: str, query: str, fields: str, *, limit: int | None = None) -> list[dict]:
+    def _rows(self, table: str, account: str, query: str, fields: str, *, limit: int | None = None,
+              display_value: str = "false") -> list[dict]:  # fmt: skip
         """All rows of a query, paged. `account` is 'agent' or 'evidence'. Failures are errors, never empty."""
         auth = self._agent if account == "agent" else self._evidence
         rows: list[dict] = []
@@ -159,7 +180,7 @@ class ServiceNowTickets:
                 break
             try:
                 page = table_get(self._client, table, auth, query=f"{query}^ORDERBYsys_id" if limit is None else query,
-                                 fields=fields, limit=size, offset=len(rows))  # fmt: skip
+                                 fields=fields, limit=size, offset=len(rows), display_value=display_value)  # fmt: skip
             except ApiProblem as problem:
                 raise TransportError(f"{account} account, table {table}: {problem}") from None
             rows.extend(page.rows)
@@ -417,16 +438,105 @@ class ServiceNowTickets:
             if r["sys_id"] not in decision_rows:
                 add(ChangeKind.APPROVAL, "sysapproval_approver", r["documentkey"], r.get("fieldname"), _parse_time(r["sys_created_on"], "sys_audit"), r.get("user", ""))  # fmt: skip
 
-    # ----- TicketSource: writes (Session 4c) -----
+    # ----- TicketSource: writes (Session 4c; the agent account only) -----
 
-    def write_proposed_intent(self, ref: TicketRef, intent_json: str) -> None:
-        raise NotImplementedError("write paths are Session 4c")
+    @staticmethod
+    def _ref_of(ticket: TicketRef | Ticket) -> TicketRef:
+        return ticket.ref if isinstance(ticket, Ticket) else ticket
 
-    def write_intent_hash(self, ref: TicketRef, intent_hash: str) -> None:
-        raise NotImplementedError("write paths are Session 4c")
+    def _ritm_for_write(self, ref: TicketRef) -> dict:
+        """The ticket's identity and state, and nothing a person typed: a write path never reads ticket text."""
+        if not _SYS_ID.fullmatch(ref.sys_id):
+            raise TicketNotFoundError("no such ticket")
+        rows = self._rows(WRITE_TABLE, "agent", f"sys_id={ref.sys_id}", "sys_id,number,u_ig_state,state")
+        if len(rows) != 1 or rows[0].get("number") != ref.number:
+            raise TicketNotFoundError("no such ticket")
+        return rows[0]
 
-    def add_work_note(self, ref: TicketRef, text: str) -> None:
-        raise NotImplementedError("write paths are Session 4c")
+    def _patch(self, sys_id: str, body: dict) -> None:
+        """The one place a write leaves this class. Agent credentials, one table, a fixed set of fields."""
+        if not body or not set(body) <= AGENT_WRITE_FIELDS:
+            raise TicketSourceError("refusing to write a field that is not one of the agent's own")
+        sys_id = _sys_id(sys_id, "write target")
+        if self._write_gate is not None:
+            self._write_gate(WRITE_TABLE, sys_id, dict(body))
+        try:
+            response = self._client.patch(f"/api/now/table/{WRITE_TABLE}/{sys_id}", auth=self._agent, json=body)
+        except ApiProblem as problem:
+            raise TransportError(f"agent account, write to {WRITE_TABLE}: {problem}") from None
+        if response.status_code in (401, 403):
+            raise TransportError(f"agent account, write to {WRITE_TABLE}: access denied ({response.status_code})")
+        if response.status_code == 404:
+            raise TicketNotFoundError("no such ticket")
+        if response.status_code >= 400:
+            text = error_text(response)
+            raise TransportError(f"agent account, write to {WRITE_TABLE}: HTTP {response.status_code}" + (f": {text}" if text else ""))
+
+    def _verify(self, sys_id: str, expected: dict[str, str]) -> None:
+        """Read the record back: what is stored must be what was written, or the write is reported as failed."""
+        rows = self._rows(WRITE_TABLE, "agent", f"sys_id={sys_id}", ",".join(expected))
+        if len(rows) != 1:
+            raise TicketSourceError("read-back failed: the ticket could not be read after the write")
+        for name, value in expected.items():
+            if str(rows[0].get(name, "")) != value:
+                raise TicketSourceError(f"read-back mismatch on {name}: the stored value differs from what was written")
+
+    def _journal_text(self, sys_id: str) -> str:
+        """The work-notes journal as display text (a journal field only reads back with display values)."""
+        rows = self._rows(WRITE_TABLE, "agent", f"sys_id={sys_id}", "work_notes", display_value="true")
+        return str(rows[0].get("work_notes", "")) if rows else ""
+
+    @staticmethod
+    def _check_text(text: str) -> None:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("text must be a non-empty string")
+        if len(text.encode("utf-8")) > MAX_FIELD_BYTES:
+            raise ValueError("text is too large")
 
     def set_state(self, ref: TicketRef, state: IGState, *, rejected: bool = False) -> None:
-        raise NotImplementedError("write paths are Session 4c")
+        """Set u_ig_state and the mapped RITM state, only along the transitions MockTickets allows."""
+        if not isinstance(state, IGState):
+            raise ValueError("state must be an IGState")
+        row = self._ritm_for_write(ref)
+        try:
+            current = parse_ig_state(row.get("u_ig_state") or None)
+        except ValueError:
+            raise TicketSourceError("the ticket has an unrecognised u_ig_state value") from None
+        if not can_transition(current, state):
+            raise InvalidTransitionError("transition not allowed")
+        body = {"u_ig_state": state.value, "state": str(int(ritm_state_for(state, rejected=rejected)))}
+        self._patch(ref.sys_id, body)
+        self._verify(ref.sys_id, body)
+
+    def write_intent_hash(self, ref: TicketRef, intent_hash: str) -> None:
+        """The on-ticket hash is DISPLAY ONLY. Nothing may treat it as authoritative: the binding record kept by
+        IntentGuard is the trust root (plan, section 4)."""
+        if not isinstance(intent_hash, str) or not re.fullmatch(INTENT_HASH_PATTERN, intent_hash):
+            raise ValueError("intent hash must be 64 lowercase hex characters")
+        self._ritm_for_write(ref)
+        body = {"u_intent_hash": intent_hash}
+        self._patch(ref.sys_id, body)
+        self._verify(ref.sys_id, body)
+
+    def add_work_note(self, ref: TicketRef, text: str) -> None:
+        """An internal work note. The body carries only `work_notes`; there is no code path to a customer-visible
+        comment. The text is IntentGuard's own (a verdict, a reason): it is never read from the ticket here."""
+        self._check_text(text)
+        self._ritm_for_write(ref)
+        before = " ".join(self._journal_text(ref.sys_id).split())
+        wanted = " ".join(text.split())
+        self._patch(ref.sys_id, {"work_notes": text})
+        after = " ".join(self._journal_text(ref.sys_id).split())
+        if after.count(wanted) <= before.count(wanted):
+            raise TicketSourceError("read-back mismatch on work_notes: the new note is not in the journal")
+
+    def write_proposed_intent(self, ref: TicketRef, intent_json: str) -> None:
+        raise NotImplementedError(
+            "no write path of this adapter touches u_proposed_intent; the guarded live tool writes it before approval")
+
+    # Names used by the task description; the same methods as the protocol's set_state and add_work_note.
+    def set_ig_state(self, ticket: TicketRef | Ticket, state: IGState, *, rejected: bool = False) -> None:
+        self.set_state(self._ref_of(ticket), state, rejected=rejected)
+
+    def post_result(self, ticket: TicketRef | Ticket, text: str) -> None:
+        self.add_work_note(self._ref_of(ticket), text)

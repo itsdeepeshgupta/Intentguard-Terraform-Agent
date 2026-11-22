@@ -19,7 +19,8 @@ from intentguard.config import Settings
 from intentguard.ticket_source import ApprovalState, TicketRef, TicketSource
 from intentguard.ticket_source.servicenow import ServiceNowTickets
 from tests.contract.harness import FIXTURES_DIR, SCENARIOS
-from tests.unit.fake_servicenow import ADMIN, AGENT, EVIDENCE, FakeServiceNow
+from tests.unit.fake_live import LiveFake
+from tests.unit.fake_servicenow import ADMIN, AGENT, EVIDENCE
 
 URL = "https://dev12345.service-now.com"
 _HEX = re.compile(r"[0-9a-f]{32}")
@@ -40,8 +41,8 @@ def settings(*, evidence=EVIDENCE) -> Settings:
     )  # fmt: skip
 
 
-class World(FakeServiceNow):
-    """FakeServiceNow with the ticket tables filled from tests/fixtures/tickets."""
+class World(LiveFake):
+    """The writable fake (LiveFake) with its ticket tables replaced by the ones filled from tests/fixtures/tickets."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -184,7 +185,7 @@ class SnowHarness:
 
     name = "servicenow-fake"
     controls_time = True
-    supports_writes = False  # the write paths are Session 4c
+    supports_intent_write = False  # no write path of the adapter touches u_proposed_intent
 
     def __init__(self, *, evidence=EVIDENCE) -> None:
         self.agent_user = AGENT[0]

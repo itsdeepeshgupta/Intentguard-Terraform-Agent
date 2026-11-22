@@ -35,6 +35,7 @@ SCENARIOS = (
 class Harness(Protocol):
     name: str
     controls_time: bool  # False when event times cannot be chosen (a real instance): time-exact tests skip
+    supports_intent_write: bool  # False for a source that must never write u_proposed_intent (ServiceNowTickets)
     agent_user: str
     source: TicketSource
 
@@ -79,6 +80,7 @@ class _SteppingClock:
 class MockHarness:
     name = "mock"
     controls_time = True
+    supports_intent_write = True
 
     def __init__(self) -> None:
         self.agent_user = DEFAULT_AGENT_USER

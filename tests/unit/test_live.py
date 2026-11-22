@@ -79,6 +79,9 @@ ALLOWED = [
     ("POST", f"/api/sn_sc/servicecatalog/items/{HEX}/order_now", {"sysparm_quantity": 1, "variables": {"server": "sg-web", "justification": "x"}}),
     ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"u_proposed_intent": "{}"}),
     ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"u_ig_state": "", "short_description": "x"}),
+    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"u_ig_state": "proposed", "state": "2"}),
+    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"u_intent_hash": "a" * 64}),
+    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"work_notes": "IntentGuard: noted."}),
     ("PATCH", f"/api/now/table/sysapproval_approver/{HEX}", {"state": "approved"}),
     ("PATCH", f"/api/now/table/sc_cat_item/{HEX}", {"flow_designer_flow": HEX}),
     ("DELETE", f"/api/now/table/sc_req_item/{HEX}", None),
@@ -103,8 +106,10 @@ REJECTED = [
     ("PATCH", f"/api/now/table/sys_user_group/{HEX}", {"name": "x"}),
     ("PATCH", f"/api/now/table/sys_hub_flow/{HEX}", {"active": "false"}),
     ("PATCH", "/api/now/table/sc_req_item", {"u_ig_state": ""}),
-    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"state": "3"}),
-    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"u_intent_hash": "a" * 64}),
+    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"comments": "visible to the customer"}),
+    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"u_ig_state": "proposed", "state": "2", "comments": "x"}),
+    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"port": "22"}),
+    ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"active": "false"}),
     ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"assignment_group": "x"}),
     ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {"u_ig_state": "", "approval": "approved"}),
     ("PATCH", f"/api/now/table/sc_req_item/{HEX}", {}),
@@ -985,3 +990,122 @@ def test_the_blocking_section_makes_no_extra_requests_and_writes_nothing(run, fa
     run("smoke", "RITM0010100", "--events-after-approval")
     assert with_section == list(fake.requests) and with_section
     assert methods(fake) == {"GET"} and fake.writes == []
+
+
+# ----- set-state -----
+
+
+def test_set_state_is_a_dry_run_by_default_and_apply_is_opt_in():
+    parsed = live.build_parser().parse_args(["set-state", "RITM0010100", "proposed"])
+    assert parsed.apply is False and parsed.state == "proposed" and parsed.rejected is False
+    assert live.build_parser().parse_args(["set-state", "RITM0010100", "proposed", "--apply"]).apply is True
+
+
+def test_set_state_only_accepts_the_six_states():
+    with pytest.raises(SystemExit):
+        live.build_parser().parse_args(["set-state", "RITM0010100", "done"])
+
+
+def test_set_state_dry_run_shows_both_fields_and_writes_nothing(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    code, out, _ = run("set-state", "RITM0010100", "proposed")
+    assert code == 0 and "DRY RUN" in out
+    assert "u_ig_state (none) -> proposed; RITM state 1 -> 2" in out
+    assert methods(fake) == {"GET"} and fake.writes == [] and ritm["u_ig_state"] == ""
+
+
+def test_set_state_apply_writes_both_fields_as_the_agent_and_reads_them_back(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    code, out, err = run("set-state", "RITM0010100", "proposed", "--apply")
+    assert code == 0, err
+    (write,) = fake.writes
+    assert (write["user"], write["method"], write["body"]) == (AGENT[0], "PATCH", {"u_ig_state": "proposed", "state": "2"})
+    assert (ritm["u_ig_state"], ritm["state"]) == ("proposed", "2")
+    assert "written as intentguard.agent and read back: u_ig_state = proposed, RITM state = 2" in out
+    assert run("smoke", "RITM0010100")[1].count("u_ig_state: proposed") == 1
+
+
+def test_set_state_walks_the_graph_and_closed_rejected_maps_to_closed_incomplete(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    for state in ("proposed", "blocked"):
+        assert run("set-state", "RITM0010100", state, "--apply")[0] == 0
+    assert ritm["state"] == "-5"
+    assert run("set-state", "RITM0010100", "closed", "--rejected", "--apply")[0] == 0
+    assert (ritm["u_ig_state"], ritm["state"]) == ("closed", "4")
+
+
+@pytest.mark.parametrize("state", ["approved", "pr_open", "verified", "blocked", "closed"])
+def test_set_state_refuses_a_transition_the_graph_does_not_allow_and_sends_nothing(run, fake, state):
+    fake.make_test_ticket("RITM0010100")
+    code, _, err = run("set-state", "RITM0010100", state, "--apply")  # a new ticket may only become proposed
+    assert code == 1 and "not allowed by the state graph" in err and fake.writes == []
+
+
+def test_set_state_refuses_the_same_state_twice(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    assert run("set-state", "RITM0010100", "proposed", "--apply")[0] == 0
+    fake.writes.clear()
+    assert run("set-state", "RITM0010100", "proposed", "--apply")[0] == 1 and fake.writes == []
+
+
+@pytest.mark.parametrize("make", [
+    lambda f: f.stray_ritm.update(u_ig_state="") or f.stray_ritm,  # a real ticket without the marker
+    lambda f: f.make_test_ticket("RITM0010101", user=RAVI[0]),  # marker, but not the demo requester's
+    lambda f: f.make_test_ticket("RITM0010102", short="open 443 [IG-TEST]"),  # marker not at the start
+])  # fmt: skip
+def test_set_state_writes_only_to_tickets_the_tool_created(run, fake, make):
+    ritm = make(fake)
+    code, _, err = run("set-state", ritm["number"], "proposed", "--apply")
+    assert code == 1 and "not a ticket this tool created" in err and fake.writes == []
+
+
+def test_set_state_never_uses_the_admin_requester_or_approver_accounts(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    run("set-state", "RITM0010100", "proposed", "--apply")
+    assert {w["user"] for w in fake.writes} == {AGENT[0]}
+    assert not {ADMIN[0], ANITA[0], RAVI[0]} & {u for _, _, u in fake.requests}
+
+
+def test_the_record_gate_stops_an_adapter_write_to_an_unvetted_ticket(fake, tmp_path):
+    settings = load_live_settings(write_env(tmp_path))
+    tool = Live(settings, apply=True, transport=fake.transport())
+    ritm = fake.make_test_ticket("RITM0010100")  # a perfectly good test ticket, but not vetted by this run
+    ref = live.TicketRef(sys_id=ritm["sys_id"], number=ritm["number"])
+    with pytest.raises(Refused):
+        tool.tickets.set_state(ref, live.IGState.PROPOSED)
+    with pytest.raises(Refused):
+        tool.tickets.add_work_note(ref, "x")
+    with pytest.raises(Refused):
+        tool.tickets.write_intent_hash(ref, "a" * 64)
+    assert fake.writes == []
+
+
+def test_the_transport_guard_rejects_a_comment_write_even_if_the_adapter_were_bypassed(fake, tmp_path):
+    settings = load_live_settings(write_env(tmp_path))
+    tool = Live(settings, apply=True, transport=fake.transport())
+    ritm = fake.make_test_ticket("RITM0010100")
+    with pytest.raises(GuardViolation):
+        tool.client.request("PATCH", f"/api/now/table/sc_req_item/{ritm['sys_id']}", auth=settings.agent, json={"comments": "x"})
+    assert fake.writes == []
+
+
+def test_set_state_output_has_no_passwords_or_ticket_text(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    run("set-state", "RITM0010100", "proposed")
+    run("set-state", "RITM0010100", "proposed", "--apply")
+    run("set-state", "RITM0010100", "approved", "--apply")  # a refusal
+    assert not any(secret in "\n".join(run.outputs) for secret in SECRETS)
+
+
+def test_an_agent_that_may_not_write_gets_a_clear_error_without_credentials(run, fake, monkeypatch):
+    fake.make_test_ticket("RITM0010100")
+    monkeypatch.setattr(fake, "_may_patch", lambda *a: False)
+    code, out, err = run("set-state", "RITM0010100", "proposed", "--apply")
+    assert code == 1 and "access denied (403)" in err and not any(s in out + err for s in SECRETS)
+
+
+def test_a_write_the_instance_ignores_is_reported_as_a_failure(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    fake.drop_writes = True
+    code, _, err = run("set-state", "RITM0010100", "proposed", "--apply")
+    assert code == 1 and "read-back" in err

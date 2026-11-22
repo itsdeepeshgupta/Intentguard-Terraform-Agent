@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 import httpx
 
@@ -21,7 +22,11 @@ ANITA = ("anita.verma", "anita-pw-SENTINEL-4")
 RAVI = ("ravi.shankar", "ravi-pw-SENTINEL-5")
 SECRET_TEXT = "SECRET-TICKET-TEXT-do-not-print"
 CREATED = "2026-11-22 11:00:00"  # when tickets, variables and approval records are created
-NOW = "2026-11-22 12:00:00"  # when a write by the tool happens
+NOW = "2026-11-22 12:00:00"  # when a write by the tool happens (the approver's decision)
+AGENT_AT = "2026-11-22 11:30:00"  # when the agent account writes: before the approval, as in a real run
+# Fields the instance audits on sc_req_item. `state` is not audited on the PDI (the check warns about it).
+AUDITED_RITM_FIELDS = frozenset({"u_ig_state", "u_intent_hash", "u_proposed_intent"})
+AGENT_FIELDS = frozenset({"u_proposed_intent", "u_ig_state", "state", "u_intent_hash", "work_notes"})
 
 
 def hid(label: str) -> str:
@@ -33,6 +38,8 @@ class LiveFake(FakeServiceNow):
         super().__init__()
         self.users.update({ANITA[0]: ANITA[1], RAVI[0]: RAVI[1]})
         self.writes: list[dict] = []  # method, path, user, body
+        self.drop_writes = False  # answer a PATCH with 200 but store nothing (a silently ignored write)
+        self.override: dict[str, str] = {}  # values a "business rule" forces after a PATCH
         self.item_id = hid("item")
         self.target_flow_id = hid("flow-target")
         self.counter = 10003
@@ -178,9 +185,23 @@ class LiveFake(FakeServiceNow):
 
     # ----- the writes -----
 
+    def _journal_display(self, sys_id: str) -> str:
+        entries = sorted((r for r in self.tables["sys_journal_field"] if r["element_id"] == sys_id and r["element"] == "work_notes"),
+                         key=lambda r: r["sys_created_on"])  # fmt: skip
+        return "".join(f"{r['sys_created_on']} - {r['sys_created_by']} (Work notes)\n{r['value']}\n\n" for r in entries)
+
     def _handle(self, request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
-            return super()._handle(request)
+            response = super()._handle(request)
+            fields = request.url.params.get("sysparm_fields", "")
+            if response.status_code == 200 and request.url.path.split("/")[-1] == "sc_req_item" and "work_notes" in fields.split(","):
+                body = response.json()
+                shown = request.url.params.get("sysparm_display_value") in ("true", "all")
+                wanted = re.search(r"sys_id=([0-9a-f]{32})", request.url.params.get("sysparm_query", ""))
+                for row in body["result"]:  # a journal field is empty unless display values are asked for
+                    row["work_notes"] = self._journal_display(wanted.group(1)) if shown and wanted else ""
+                return httpx.Response(200, json=body, headers=response.headers)
+            return response
         user = self._user(request)
         cookie_user = self._session_user(request)
         user = cookie_user or user
@@ -200,10 +221,25 @@ class LiveFake(FakeServiceNow):
         if request.method == "PATCH":
             if not self._may_patch(user, table, row, body):
                 return httpx.Response(403, json={"error": {"message": "Insufficient rights"}})
+            if self.drop_writes:
+                return httpx.Response(200, json={"result": row})
+            at = AGENT_AT if user == AGENT[0] else NOW
+            body = dict(body)
+            if table == "sc_req_item" and "work_notes" in body:  # a journal field: it adds an entry, it is not stored
+                self.tables["sys_journal_field"].append({"sys_id": hid(f"jn-{len(self.tables['sys_journal_field'])}"), "element_id": sys_id,
+                                                         "element": "work_notes", "value": body.pop("work_notes"),
+                                                         "sys_created_by": user, "sys_created_on": at})  # fmt: skip
+            if table == "sc_req_item":
+                for name in body:
+                    if name in AUDITED_RITM_FIELDS:
+                        self.tables["sys_audit"].append({"sys_id": hid(f"au-{len(self.tables['sys_audit'])}"), "tablename": table,
+                                                         "documentkey": sys_id, "fieldname": name, "newvalue": body[name],
+                                                         "user": user, "sys_created_on": at})  # fmt: skip
             row.update(body)
+            row.update(self.override)
             row["sys_mod_count"] = str(int(row.get("sys_mod_count", "0")) + 1)
             row["sys_updated_by"] = user
-            row["sys_updated_on"] = NOW
+            row["sys_updated_on"] = at
             if table == "sysapproval_approver" and "state" in body:
                 self.tables["sys_audit"].append({"sys_id": hid(f"aud-{len(self.tables['sys_audit'])}"), "tablename": table,
                                                  "documentkey": sys_id, "fieldname": "state", "newvalue": body["state"],
@@ -220,7 +256,7 @@ class LiveFake(FakeServiceNow):
         if user == ADMIN[0]:
             return True
         if user == AGENT[0]:
-            return table == "sc_req_item" and set(body) <= {"u_proposed_intent", "u_ig_state"}
+            return table == "sc_req_item" and set(body) <= AGENT_FIELDS
         if table == "sysapproval_approver":
             return row["approver"] == self.ids.get(user)
         return False

@@ -24,5 +24,5 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
     "integration: needs a live ServiceNow PDI and credentials in .env",
-    "needs_writes: uses a TicketSource write path (skipped for a source that has none yet)",
+    "needs_intent_write: uses write_proposed_intent (the ServiceNow adapter deliberately has no such path)",
 ]

@@ -33,10 +33,10 @@ from pydantic import ValidationError
 from intentguard.config import ConfigError, LiveSettings, load_live_settings
 from intentguard.intent import canonical_json, intent_hash, parse_intent_json, safe_error_summary
 from intentguard.intent.schema import Intent
-from intentguard.ticket_source import ChangeEvent, Ticket, TicketRef, TicketSourceError
+from intentguard.ticket_source import ChangeEvent, IGState, InvalidTransitionError, Ticket, TicketRef, TicketSourceError
 from intentguard.ticket_source.servicenow import ServiceNowTickets
 from intentguard.ticket_source.snow_api import ApiProblem, error_text, q, table_get
-from intentguard.ticket_source.states import parse_ig_state
+from intentguard.ticket_source.states import can_transition, parse_ig_state, ritm_state_for
 from intentguard.verifier.post_approval import approver_of_record, blocking_events
 
 MARKER = "[IG-TEST]"
@@ -81,7 +81,9 @@ READ_TABLES = frozenset({
     "wf_workflow", "sys_audit", "sys_journal_field", "sys_attachment", "sys_audit_delete",
 })  # fmt: skip
 PATCH_FIELDS = {
-    "sc_req_item": frozenset({"u_ig_state", "u_proposed_intent", "short_description"}),
+    # The agent's own fields (set-state, the display hash, work notes), the intent (propose, before approval) and the
+    # test marker. Never a catalog variable, a comment, an assignment group or an approval field.
+    "sc_req_item": frozenset({"u_ig_state", "state", "u_intent_hash", "work_notes", "u_proposed_intent", "short_description"}),
     "sysapproval_approver": frozenset({"state"}),
 }
 DELETE_TABLES = frozenset({"sc_req_item", "sc_request"})
@@ -196,14 +198,20 @@ class Live:
         self.guard = Guard(settings.ticket.instance_url)
         guarded = GuardedTransport(transport or httpx.HTTPTransport(), self.guard)
         self.client = LiveClient(settings.ticket.instance_url, settings.ticket.http_timeout_seconds, guarded)
-        self.tickets = ServiceNowTickets(settings.ticket, transport=guarded)
         self.vetted: set[str] = set()  # sys_ids of records this tool may write to
+        # The adapter's writes go through the same two guards: the transport guard (above) and this record gate.
+        self.tickets = ServiceNowTickets(settings.ticket, transport=guarded, write_gate=self._gate)
         self._item: dict | None = None
         self._cols: dict[str, dict | None] = {}
         self._why: dict[str, str] = {}
 
     def say(self, text: str = "") -> None:
         print(text)
+
+    def _gate(self, table: str, sys_id: str, body: dict) -> None:
+        """Called by the adapter before each write: only a ticket vetted as this tool's own."""
+        if table != "sc_req_item" or sys_id not in self.vetted:
+            raise Refused("internal: refusing to write to a record not vetted as created by this tool")
 
     # ----- Requests -----
 
@@ -471,6 +479,32 @@ class Live:
         self.say(f"\nwritten as {self.s.agent[0]}; read back identical: {stored == text}")
         if stored != text:
             raise LiveError("the stored intent differs from what was written")
+
+    # ----- set-state -----
+
+    def set_state(self, number: str, state: IGState, rejected: bool) -> None:
+        """One write through the adapter: u_ig_state and the mapped RITM state, as the agent account."""
+        agent = self.s.agent
+        row = self.ritm(number, agent)
+        ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
+        ticket = self._read(lambda: self.tickets.get_ticket(ref))
+        self.vet_ticket(ticket)
+        current = ticket.ig_state
+        ritm_value = int(ritm_state_for(state, rejected=rejected))
+        self.say(f"{number}: u_ig_state {current.value if current else '(none)'} -> {state.value}; "
+                 f"RITM state {row.get('state')} -> {ritm_value}")  # fmt: skip
+        if not can_transition(current, state):
+            raise Refused(f"transition {current.value if current else '(none)'} -> {state.value} is not allowed by the state graph")
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was written. Add --apply to write both fields as the agent account.")
+            return
+        try:
+            self.tickets.set_state(ref, state, rejected=rejected)
+        except InvalidTransitionError as problem:
+            raise Refused(str(problem)) from None
+        except TicketSourceError as problem:
+            raise LiveError(f"adapter: {problem}") from None
+        self.say(f"\nwritten as {self.s.agent[0]} and read back: u_ig_state = {state.value}, RITM state = {ritm_value}")
 
     # ----- approve -----
 
@@ -864,6 +898,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--events-after-approval", action="store_true")
     p = command("flowcheck", "read-only diagnosis of the flow's published version and executions", writes=False)
     p.add_argument("--execution", default=DEFAULT_EXECUTION, metavar="SYS_ID", help="sys_flow_context sys_id to inspect")
+    p = command("set-state", "write u_ig_state (and the mapped RITM state) as the agent account", number=True)
+    p.add_argument("state", choices=[s.value for s in IGState], help="the new IntentGuard state")
+    p.add_argument("--rejected", action="store_true", help="with 'closed': the approval was rejected (RITM state Closed Incomplete)")
     command("cleanup", f"list (and with --apply delete) the {MARKER} tickets")
     return parser
 
@@ -895,6 +932,8 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
             live.smoke(args.number, args.events_after_approval)
         elif args.command == "flowcheck":
             live.flowcheck(args.execution)
+        elif args.command == "set-state":
+            live.set_state(args.number, IGState(args.state), args.rejected)
         else:
             live.cleanup()
     except ConfigError as problem:

@@ -81,7 +81,10 @@ class Ticket(_Model):
     # What the agent proposed (u_proposed_intent) and the fingerprint IntentGuard recorded (u_intent_hash).
     # Stored text only: the approved intent, bound by the hash, is the trust root, not this field by itself.
     proposed_intent: str | None = None
-    intent_hash: str | None = None
+    intent_hash: str | None = Field(
+        default=None,
+        description="The on-ticket u_intent_hash: display only, never trusted. The binding record kept by IntentGuard is the trust root.",
+    )
     untrusted_text: UntrustedText = Field(default_factory=UntrustedText)
 
 

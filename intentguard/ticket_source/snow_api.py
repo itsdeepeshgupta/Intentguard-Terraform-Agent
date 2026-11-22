@@ -48,8 +48,9 @@ def table_get(
     limit: int = 100,
     offset: int = 0,
     sys_id: str | None = None,
+    display_value: str = "false",
 ) -> Page:
-    params = {"sysparm_limit": str(limit), "sysparm_display_value": "false", "sysparm_exclude_reference_link": "true"}
+    params = {"sysparm_limit": str(limit), "sysparm_display_value": display_value, "sysparm_exclude_reference_link": "true"}
     if offset:
         params["sysparm_offset"] = str(offset)
     if query:

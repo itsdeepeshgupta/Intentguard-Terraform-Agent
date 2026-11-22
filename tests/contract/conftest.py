@@ -31,7 +31,7 @@ def harness(request):
     if request.param == "mock":
         return MockHarness()
     if request.param == "snow-fake":
-        if request.node.get_closest_marker("needs_writes"):
-            pytest.skip("ServiceNowTickets write paths are Session 4c")
+        if request.node.get_closest_marker("needs_intent_write"):
+            pytest.skip("ServiceNowTickets has no write path for u_proposed_intent (by design)")
         return SnowHarness()
     return _servicenow_harness()

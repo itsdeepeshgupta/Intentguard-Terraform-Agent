@@ -108,15 +108,6 @@ def test_unreachable_instance_and_hibernation_are_transport_errors():
         h.source.get_ticket(h.scenario("benign_sg_port"))
 
 
-def test_write_methods_are_not_implemented_yet(h):
-    ref = h.scenario("benign_sg_port")
-    for call in (lambda: h.source.write_proposed_intent(ref, "{}"), lambda: h.source.write_intent_hash(ref, "a" * 64),
-                 lambda: h.source.add_work_note(ref, "x"), lambda: h.source.set_state(ref, IGState.PROPOSED)):  # fmt: skip
-        with pytest.raises(NotImplementedError):
-            call()
-    assert {m for m, _, _ in h.world.requests} <= {"GET"}  # nothing was sent
-
-
 # ----- list_new_tickets -----
 
 

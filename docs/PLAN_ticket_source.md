@@ -185,9 +185,8 @@ Not in this schedule: the other four matchers and the full verifier engine (READ
 - Evidence account (decided after 4a): `SERVICENOW_EVIDENCE_USERNAME` / `SERVICENOW_EVIDENCE_PASSWORD`, optional,
   default = the agent account. It reads only the four evidence tables. `--check` probes them as that account.
 - Session 4b: `ServiceNowTickets` READ paths (list_new_tickets, get_ticket, get_changes_since, get_approval), built
-  test-first against an in-memory fake. The write paths raise NotImplementedError until Session 4c. The shared
-  contract suite runs against it through a fake instance filled from the same 11 fixtures; contract tests that
-  need a write path are marked `needs_writes` and skip for that source until 4c.
+  test-first against an in-memory fake (the write paths came in Session 4c, below). The shared contract suite runs
+  against it through a fake instance filled from the same 11 fixtures.
 - Fixture variable names (`server`, `port`, `protocol`, `source_ip_range`) match the PDI. The PDI also has a
   multi-line variable `justification`, which the adapter routes to `untrusted_text`.
 
@@ -198,12 +197,43 @@ Not in this schedule: the other four matchers and the full verifier engine (READ
   tickets it vetted as its own ("[IG-TEST]" prefix, item "Open Inbound Port", demo requester). Each account acts as
   itself; admin is for setup only. Tested against a fake; not yet run on the PDI.
 
+- Session 4c: `ServiceNowTickets` WRITE paths, with the agent account only (never the evidence account, never
+  admin): `set_state` (writes `u_ig_state` and the mapped RITM state in one PATCH, only along the transitions
+  MockTickets allows, otherwise `InvalidTransitionError`), `write_intent_hash` (`u_intent_hash`, display only) and
+  `add_work_note` (an internal work note, never a customer-visible comment). `set_ig_state` and `post_result` are
+  aliases for `set_state` and `add_work_note`. One function sends every write: agent credentials, table
+  `sc_req_item`, fields limited to `u_ig_state`, `state`, `u_intent_hash`, `work_notes`. Each write reads the record
+  back and raises on a mismatch (a work note is checked by reading the journal with display values and counting the
+  new entry). A write path reads no ticket text. Because the audit rows carry the agent's user name, the agent-owned
+  exclusions in `verifier/post_approval.py` apply to these writes: tests show zero blocking events for them, and a
+  requester comment still blocks. The live tool passes the adapter a record gate, so the adapter's writes only reach
+  tickets the tool vetted as its own, and its transport guard allows exactly those fields. `live.py set-state RITM
+  STATE` (dry-run by default, `--apply`, "[IG-TEST]" tickets only) exercises one write. Not yet run live.
+- **Decision recorded for 4c: `write_proposed_intent` is NOT provided by `ServiceNowTickets`** (it raises
+  NotImplementedError). The brief said no write path may touch `u_proposed_intent`, and the Protocol and the
+  contract tests did. The rule won: the intent is written, before approval, only by the guarded live tool
+  (`propose`). The contract tests that need `write_proposed_intent` are marked `needs_intent_write` and run for the
+  Mock only; the hash part of the round-trip tests was split out and runs for both sources. A production agent will
+  need a guarded way to write the intent before approval; that is a design decision still open.
+
 - `flowcheck` (read-only, admin account): diagnoses a flow that finished in about a second without an approval. It
   discovers table and column names first (sys_db_object, sys_dictionary, inheritance), never filters on an
   unconfirmed column, prints "not readable: <table>" instead of guessing, and selects only allow-listed columns
   (no payloads). The guard allows GET on sys_flow* and sys_hub_* tables, never a write.
 
 ### Adapter assumptions that only a live run can confirm (open items)
+
+Write paths (4c), all unverified live:
+- W1. A PATCH of `work_notes` on `sc_req_item` adds a work note (journal entry), and the agent account can read the
+  journal back through `sc_req_item.work_notes` with `sysparm_display_value=true`. If not, `add_work_note` would raise
+  a read-back error after a successful write.
+- W2. A PATCH of `state` on `sc_req_item` with 2, -5, 3 or 4 is accepted and not changed by a business rule.
+  Closing an item (3 or 4) may start closure flows and cannot be undone by `set_state`: CLOSED is terminal.
+- W3. `state` is not audited on the PDI, so a state write produces no `sys_audit` event; `u_ig_state` and
+  `u_intent_hash` do. Both are covered by the agent-owned exclusions either way.
+- W4. The state is read, checked, then written, in separate requests (time of check to time of use). Two writers
+  could race; there is one agent today.
+
 
 1. Variables are linked to the RITM through `sc_item_option_mtom` (seen on the PDI), not through a field on
    `sc_item_option`.
