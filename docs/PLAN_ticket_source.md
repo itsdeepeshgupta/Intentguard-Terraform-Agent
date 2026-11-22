@@ -158,6 +158,13 @@ Not in this schedule: the other four matchers and the full verifier engine (READ
 - Fixture variable names (`server`, `port`, `protocol`, `source_ip_range`) match the PDI. The PDI also has a
   multi-line variable `justification`, which the adapter routes to `untrusted_text`.
 
+- Live scenario tool `servicenow/live.py` (separate from the read-only `bootstrap.py`): commands prepare,
+  order-benign, propose, approve, smoke, cleanup. Dry-run by default, writes only with `--apply`. A transport guard
+  allows only the catalog order API for the item, PATCH on sc_req_item / sc_cat_item / sysapproval_approver with
+  fixed fields, DELETE on sc_req_item / sc_request, and GET on a fixed table list. A record guard writes only to
+  tickets it vetted as its own ("[IG-TEST]" prefix, item "Open Inbound Port", demo requester). Each account acts as
+  itself; admin is for setup only. Tested against a fake; not yet run on the PDI.
+
 ### Adapter assumptions that only a live run can confirm (open items)
 
 1. Variables are linked to the RITM through `sc_item_option_mtom` (seen on the PDI), not through a field on

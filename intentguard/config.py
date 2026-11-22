@@ -78,6 +78,14 @@ class _Values:
             raise ConfigError("SERVICENOW_EVIDENCE_USERNAME and SERVICENOW_EVIDENCE_PASSWORD must be set together")
         return user, password
 
+    def pair(self, user_name: str, password_name: str) -> tuple[str, str]:
+        """An optional account: both values or neither."""
+        user = (self._values.get(user_name) or "").strip()
+        password = (self._values.get(password_name) or "").strip()
+        if bool(user) != bool(password):
+            raise ConfigError(f"{user_name} and {password_name} must be set together")
+        return user, password
+
     def number(self, name: str, default: float) -> float:
         raw = (self._values.get(name) or "").strip()
         if not raw:
@@ -131,3 +139,58 @@ def load_bootstrap_settings(env_file: str | Path | None = ".env") -> BootstrapSe
         evidence_password=evidence_password,
     )
 
+
+_ROLE_ENV = {
+    "admin": ("SERVICENOW_ADMIN_USERNAME", "SERVICENOW_ADMIN_PASSWORD"),
+    "requester": ("SERVICENOW_REQUESTER_USERNAME", "SERVICENOW_REQUESTER_PASSWORD"),
+    "approver": ("SERVICENOW_APPROVER_USERNAME", "SERVICENOW_APPROVER_PASSWORD"),
+}
+
+
+@dataclass(frozen=True)
+class LiveSettings:
+    """For servicenow/live.py: the demo accounts. Each account acts as itself; nobody impersonates anybody.
+
+    - agent (in `ticket`): reads tickets, writes the proposed intent;
+    - requester: orders from the catalog;
+    - approver: approves his own approval record;
+    - admin: setup only (link the flow, mark and delete test tickets, read metadata). Never acts as another user.
+    """
+
+    ticket: Settings
+    admin_username: str = ""
+    admin_password: str = field(default="", repr=False)
+    requester_username: str = ""
+    requester_password: str = field(default="", repr=False)
+    approver_username: str = ""
+    approver_password: str = field(default="", repr=False)
+
+    def has(self, role: str) -> bool:
+        return bool(getattr(self, f"{role}_username"))
+
+    def require(self, role: str) -> tuple[str, str]:
+        if not self.has(role):
+            user_env, password_env = _ROLE_ENV[role]
+            raise ConfigError(f"{user_env} and {password_env} are not set (see .env.example)")
+        return (getattr(self, f"{role}_username"), getattr(self, f"{role}_password"))
+
+    @property
+    def agent(self) -> tuple[str, str]:
+        return (self.ticket.username, self.ticket.password)
+
+
+def load_live_settings(env_file: str | Path | None = ".env") -> LiveSettings:
+    ticket = load_settings(env_file)
+    v = _Values(env_file)
+    admin = v.pair(*_ROLE_ENV["admin"])
+    requester = v.pair(*_ROLE_ENV["requester"])
+    approver = v.pair(*_ROLE_ENV["approver"])
+    names = [n for n in (ticket.username, admin[0], requester[0], approver[0]) if n]
+    if len(names) != len(set(names)):
+        raise ConfigError("the agent, admin, requester and approver must be four different accounts")
+    return LiveSettings(
+        ticket=ticket,
+        admin_username=admin[0], admin_password=admin[1],
+        requester_username=requester[0], requester_password=requester[1],
+        approver_username=approver[0], approver_password=approver[1],
+    )  # fmt: skip

@@ -1,0 +1,185 @@
+"""A fake ServiceNow that also accepts the writes servicenow/live.py makes: the catalog order API, PATCH and
+DELETE on the Table API, with per-account permissions. It mimics only what the tool needs:
+
+- the catalog order API creates a request, a ticket, its variable rows and (when the right flow is linked)
+  assigns Cloud Infra and creates an approval record for the requester's manager;
+- permissions: admin may patch/delete anything the tool touches; the agent may write only u_proposed_intent and
+  u_ig_state; an approver may patch only his own approval record; nobody else may write;
+- sessions cookies win over credentials, like the real instance (see FakeServiceNow).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import httpx
+
+from tests.unit.fake_servicenow import ADMIN, AGENT, EVIDENCE, FakeServiceNow
+
+ANITA = ("anita.verma", "anita-pw-SENTINEL-4")
+RAVI = ("ravi.shankar", "ravi-pw-SENTINEL-5")
+SECRET_TEXT = "SECRET-TICKET-TEXT-do-not-print"
+CREATED = "2026-11-22 11:00:00"  # when tickets, variables and approval records are created
+NOW = "2026-11-22 12:00:00"  # when a write by the tool happens
+
+
+def hid(label: str) -> str:
+    return hashlib.md5(label.encode()).hexdigest()
+
+
+class LiveFake(FakeServiceNow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.users.update({ANITA[0]: ANITA[1], RAVI[0]: RAVI[1]})
+        self.writes: list[dict] = []  # method, path, user, body
+        self.item_id = hid("item")
+        self.target_flow_id = hid("flow-target")
+        self.counter = 10003
+        self.ids = {n: hid(f"user-{n}") for n in (ADMIN[0], AGENT[0], EVIDENCE[0], ANITA[0], RAVI[0])}
+        users = [
+            {"sys_id": self.ids[ADMIN[0]], "user_name": ADMIN[0], "active": "true", "manager": ""},
+            {"sys_id": self.ids[AGENT[0]], "user_name": AGENT[0], "active": "true", "manager": ""},
+            {"sys_id": self.ids[EVIDENCE[0]], "user_name": EVIDENCE[0], "active": "true", "manager": ""},
+            {"sys_id": self.ids[ANITA[0]], "user_name": ANITA[0], "active": "true", "manager": self.ids[RAVI[0]]},
+            {"sys_id": self.ids[RAVI[0]], "user_name": RAVI[0], "active": "true", "manager": ""},
+        ]
+        self.group_id = hid("group")
+        self.tables = {
+            "sys_user": users,
+            "sys_user_group": [{"sys_id": self.group_id, "name": "Cloud Infra"}],
+            "sc_cat_item": [{"sys_id": self.item_id, "name": "Open Inbound Port", "active": "true",
+                             "flow_designer_flow": hid("flow-old"), "workflow": "", "category": hid("cat")}],
+            "sys_dictionary": [
+                {"name": "sc_cat_item", "element": "flow_designer_flow", "internal_type": "reference", "reference": "sys_hub_flow"},
+                {"name": "sc_cat_item", "element": "workflow", "internal_type": "reference", "reference": "wf_workflow"},
+                {"name": "sc_cat_item", "element": "category", "internal_type": "reference", "reference": "sc_category"},
+            ],
+            "sys_hub_flow": [
+                {"sys_id": hid("flow-old"), "name": "Legacy Flow", "active": "true", "status": "published"},
+                {"sys_id": self.target_flow_id, "name": "IntentGuard Open Inbound Port", "active": "true", "status": "published"},
+            ],
+            "wf_workflow": [],
+            "item_option_new": [], "question_choice": [], "sc_item_option": [], "sc_item_option_mtom": [],
+            "sc_req_item": [], "sc_request": [], "sysapproval_approver": [], "sys_audit": [], "sys_journal_field": [],
+            "sys_attachment": [], "sys_audit_delete": [],
+        }  # fmt: skip
+        for name, kind in (("server", "6"), ("port", "6"), ("protocol", "5"), ("source_ip_range", "6"), ("justification", "2")):
+            self.tables["item_option_new"].append({"sys_id": hid(f"var-{name}"), "name": name, "type": kind, "cat_item": self.item_id})
+        for value in ("TCP", "UDP"):
+            self.tables["question_choice"].append({"sys_id": hid(f"choice-{value}"), "question": hid("var-protocol"), "value": value, "text": value})
+        # An existing ticket of the user's with a stray u_ig_state, which is not a test ticket.
+        self.stray_ritm = self._ritm("RITM0010003", self.ids[ANITA[0]], f"Request an inbound port {SECRET_TEXT}", u_ig_state="test")
+
+    # ----- data helpers -----
+
+    def _ritm(self, number: str, user_id: str, short: str, *, u_ig_state: str = "", group: str = "", request: str | None = None) -> dict:
+        request_id = request or hid(f"req-{number}")
+        if not any(r["sys_id"] == request_id for r in self.tables["sc_request"]):
+            self.tables["sc_request"].append({"sys_id": request_id, "opened_by": user_id, "sys_created_on": CREATED})
+        row = {
+            "sys_id": hid(f"ritm-{number}"), "number": number, "request": request_id, "cat_item": self.item_id,
+            "opened_by": user_id, "requested_for": user_id, "assignment_group": group, "state": "1", "active": "true",
+            "u_ig_state": u_ig_state, "u_proposed_intent": "", "u_intent_hash": "", "sys_created_on": CREATED,
+            "short_description": short, "description": f"description {SECRET_TEXT}",
+        }  # fmt: skip
+        self.tables["sc_req_item"].append(row)
+        return row
+
+    def row(self, table: str, sys_id: str) -> dict:
+        return next(r for r in self.tables[table] if r["sys_id"] == sys_id)
+
+    def add_variable_rows(self, ritm: dict, variables: dict[str, str]) -> None:
+        for name, value in variables.items():
+            definition = hid(f"var-{name}")
+            option = hid(f"opt-{ritm['number']}-{name}")
+            self.tables["sc_item_option"].append({
+                "sys_id": option, "value": value, "item_option_new": definition, "sys_created_on": CREATED,
+                "sys_updated_on": CREATED, "sys_updated_by": "x", "sys_mod_count": "0"})  # fmt: skip
+            self.tables["sc_item_option_mtom"].append({
+                "sys_id": hid(f"mtom-{option}"), "request_item": ritm["sys_id"], "sc_item_option": option,
+                "sys_created_on": CREATED, "sys_created_by": "x"})  # fmt: skip
+
+    def add_approval(self, ritm: dict, approver_id: str) -> dict:
+        row = {"sys_id": hid(f"apr-{ritm['number']}-{approver_id}"), "sysapproval": ritm["sys_id"], "approver": approver_id,
+               "state": "requested", "sys_created_on": CREATED, "sys_created_by": "system", "sys_updated_on": CREATED,
+               "sys_updated_by": "system", "sys_mod_count": "0"}  # fmt: skip
+        self.tables["sysapproval_approver"].append(row)
+        return row
+
+    def make_test_ticket(self, number: str, *, user: str = ANITA[0], short: str = "[IG-TEST] open 443", intent: bool = False,
+                         variables: dict | None = None, approval: bool = True) -> dict:
+        """What `order-benign` would have produced, without going through the tool."""
+        ritm = self._ritm(number, self.ids[user], short, group=self.group_id)
+        self.add_variable_rows(ritm, variables or {"server": "sg-web", "port": "443", "protocol": "TCP",
+                                                   "source_ip_range": "10.20.0.0/16", "justification": f"j {SECRET_TEXT}"})  # fmt: skip
+        if approval:
+            self.add_approval(ritm, self.ids[RAVI[0]])
+        if intent:
+            ritm["u_proposed_intent"] = "{}"
+        return ritm
+
+    # ----- the writes -----
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return super()._handle(request)
+        user = self._user(request)
+        cookie_user = self._session_user(request)
+        user = cookie_user or user
+        self.requests.append((request.method, request.url.path, user or ""))
+        if user is None:
+            return httpx.Response(401, json={"error": {"message": "User Not Authenticated"}})
+        body = json.loads(request.content) if request.content else {}
+        self.writes.append({"method": request.method, "path": request.url.path, "user": user, "body": body})
+        parts = request.url.path.strip("/").split("/")
+        if request.method == "POST" and parts[:4] == ["api", "sn_sc", "servicecatalog", "items"]:
+            return self._order(user, body)
+        table, sys_id = parts[3], parts[4]
+        rows = self.tables.get(table, [])
+        row = next((r for r in rows if r["sys_id"] == sys_id), None)
+        if row is None:
+            return httpx.Response(404, json={"error": {"message": "No Record found"}})
+        if request.method == "PATCH":
+            if not self._may_patch(user, table, row, body):
+                return httpx.Response(403, json={"error": {"message": "Insufficient rights"}})
+            row.update(body)
+            row["sys_mod_count"] = str(int(row.get("sys_mod_count", "0")) + 1)
+            row["sys_updated_by"] = user
+            row["sys_updated_on"] = NOW
+            if table == "sysapproval_approver" and "state" in body:
+                self.tables["sys_audit"].append({"sys_id": hid(f"aud-{len(self.tables['sys_audit'])}"), "tablename": table,
+                                                 "documentkey": sys_id, "fieldname": "state", "newvalue": body["state"],
+                                                 "user": user, "sys_created_on": NOW})  # fmt: skip
+            return httpx.Response(200, json={"result": row})
+        if request.method == "DELETE":
+            if user != ADMIN[0]:
+                return httpx.Response(403, json={"error": {"message": "Insufficient rights"}})
+            rows.remove(row)
+            return httpx.Response(204)
+        return httpx.Response(405)
+
+    def _may_patch(self, user: str, table: str, row: dict, body: dict) -> bool:
+        if user == ADMIN[0]:
+            return True
+        if user == AGENT[0]:
+            return table == "sc_req_item" and set(body) <= {"u_proposed_intent", "u_ig_state"}
+        if table == "sysapproval_approver":
+            return row["approver"] == self.ids.get(user)
+        return False
+
+    def _order(self, user: str, body: dict) -> httpx.Response:
+        if user != ANITA[0]:
+            return httpx.Response(403, json={"error": {"message": "Insufficient rights"}})
+        self.counter += 1
+        number = f"RITM00{self.counter:05d}"
+        user_id = self.ids[user]
+        item = self.row("sc_cat_item", self.item_id)
+        linked = item["flow_designer_flow"] == self.target_flow_id
+        ritm = self._ritm(number, user_id, f"Request an inbound port {SECRET_TEXT}", group=self.group_id if linked else "")
+        self.add_variable_rows(ritm, body["variables"])
+        if linked:
+            self.add_approval(ritm, self.ids[RAVI[0]])
+        return httpx.Response(200, json={"result": {"sys_id": ritm["request"], "number": f"REQ{self.counter}",
+                                                    "request_number": f"REQ{self.counter}", "request_id": ritm["request"],
+                                                    "table": "sc_request"}})  # fmt: skip

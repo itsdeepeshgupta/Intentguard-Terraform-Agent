@@ -1,0 +1,639 @@
+"""Live scenario tool for the ServiceNow PDI.  Usage:  python -m servicenow.live <command> [--apply]
+
+Separate from bootstrap.py, which stays read-only. THIS tool can change the instance, so:
+
+- Dry-run by default. Nothing is written unless --apply is given (smoke never writes at all).
+- Two guards. (1) A transport guard allows only the requests this tool needs: GET on a fixed list of tables; the
+  catalog order API for the "Open Inbound Port" item; PATCH on sc_req_item, sc_cat_item and sysapproval_approver
+  with a fixed set of fields; DELETE on sc_req_item and sc_request. Everything else raises before it is sent.
+  (2) A record guard: it writes only to the catalog item, to tickets it vetted as its own (short description starts
+  with "[IG-TEST]", item "Open Inbound Port", opened by and requested for the demo requester), and to the approval
+  record of such a ticket. The one exception is the stray u_ig_state that `prepare` clears, on the ticket you name.
+- Every account acts as itself. Nobody is impersonated: the requester orders, the approver approves his own
+  approval record, the agent writes the intent. The admin account is for setup only (metadata, linking the flow,
+  marking and deleting test tickets).
+- Output never contains passwords or ticket text. Free text is not read except for the "[IG-TEST]" prefix check.
+
+Exit codes: 0 ok, 1 refused or failed, 2 configuration problem.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+import httpx
+from pydantic import ValidationError
+
+from intentguard.config import ConfigError, LiveSettings, load_live_settings
+from intentguard.intent import canonical_json, intent_hash, parse_intent_json, safe_error_summary
+from intentguard.intent.schema import Intent
+from intentguard.ticket_source import ChangeEvent, Ticket, TicketRef, TicketSourceError
+from intentguard.ticket_source.servicenow import ServiceNowTickets
+from intentguard.ticket_source.snow_api import ApiProblem, error_text, q, table_get
+from intentguard.ticket_source.states import parse_ig_state
+
+MARKER = "[IG-TEST]"
+ITEM_NAME = "Open Inbound Port"
+TARGET_FLOW = "IntentGuard Open Inbound Port"
+EXPECTED_GROUP = "Cloud Infra"
+STRAY_DEFAULT = "RITM0010003"
+BENIGN_VARIABLES = {"server": "sg-web", "port": "443", "protocol": "TCP", "source_ip_range": "10.20.0.0/16"}
+BENIGN_JUSTIFICATION = f"{MARKER} synthetic request for the IntentGuard demo"
+BENIGN_SHORT_DESCRIPTION = f"{MARKER} open 443"
+ORDER_VARIABLES = frozenset({*BENIGN_VARIABLES, "justification"})
+_RITM_NUMBER = re.compile(r"RITM\d{7,}")
+_SYS_ID = re.compile(r"[0-9a-f]{32}")
+
+# ----- The transport guard -----
+
+READ_TABLES = frozenset({
+    "sc_cat_item", "sc_req_item", "sc_request", "sc_item_option", "sc_item_option_mtom", "item_option_new",
+    "question_choice", "sysapproval_approver", "sys_user", "sys_user_group", "sys_dictionary", "sys_hub_flow",
+    "wf_workflow", "sys_audit", "sys_journal_field", "sys_attachment", "sys_audit_delete",
+})  # fmt: skip
+PATCH_FIELDS = {
+    "sc_req_item": frozenset({"u_ig_state", "u_proposed_intent", "short_description"}),
+    "sysapproval_approver": frozenset({"state"}),
+}
+DELETE_TABLES = frozenset({"sc_req_item", "sc_request"})
+_TABLE_PATH = re.compile(r"^/api/now/table/(?P<table>[a-z_0-9]+)(?:/(?P<id>[0-9a-f]{32}))?$")
+_ORDER_PATH = re.compile(r"^/api/sn_sc/servicecatalog/items/(?P<id>[0-9a-f]{32})/order_now$")
+
+
+class LiveError(Exception):
+    """A request failed or an answer was unexpected. The message is safe to print."""
+
+
+class Refused(LiveError):
+    """The tool declines to act, on safety grounds."""
+
+
+class GuardViolation(RuntimeError):
+    """A request outside the allowed set was stopped before it was sent."""
+
+
+class Guard:
+    def __init__(self, instance_url: str) -> None:
+        self.host = urlparse(instance_url).hostname
+        self.item_id: str | None = None  # set once the catalog item is resolved
+        self.flow_fields: set[str] = set()  # the one sc_cat_item field `prepare` may write, once discovered
+
+    def _body(self, request: httpx.Request) -> dict:
+        try:
+            body = json.loads(request.content or b"{}")
+        except ValueError:
+            raise GuardViolation("request body is not JSON") from None
+        if not isinstance(body, dict):
+            raise GuardViolation("request body is not a JSON object")
+        return body
+
+    def check(self, request: httpx.Request) -> None:
+        method, path = request.method, request.url.path
+        if request.url.scheme != "https" or request.url.host != self.host:
+            raise GuardViolation("only the configured instance over https is allowed")
+        table = _TABLE_PATH.fullmatch(path)
+        if method == "GET" and table and table["table"] in READ_TABLES:
+            return
+        if method == "POST":
+            order = _ORDER_PATH.fullmatch(path)
+            if order and self.item_id and order["id"] == self.item_id:
+                body = self._body(request)
+                variables = body.get("variables")
+                if (set(body) <= {"sysparm_quantity", "variables"} and isinstance(variables, dict)
+                        and set(variables) <= ORDER_VARIABLES):  # fmt: skip
+                    return
+                raise GuardViolation("order body has fields the tool does not send")
+        if method == "PATCH" and table and table["id"]:
+            name = table["table"]
+            keys = set(self._body(request))
+            if name in PATCH_FIELDS and keys and keys <= PATCH_FIELDS[name]:
+                return
+            if name == "sc_cat_item" and table["id"] == self.item_id and keys and keys <= self.flow_fields:
+                return
+        if method == "DELETE" and table and table["id"] and table["table"] in DELETE_TABLES:
+            return
+        raise GuardViolation(f"{method} {path} is not one of the requests this tool is allowed to send")
+
+
+class GuardedTransport(httpx.BaseTransport):
+    def __init__(self, inner: httpx.BaseTransport, guard: Guard) -> None:
+        self._inner, self._guard = inner, guard
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self._guard.check(request)
+        return self._inner.handle_request(request)
+
+
+class LiveClient:
+    """Cookies are dropped before every request (a session cookie would make one account act as another)."""
+
+    def __init__(self, base_url: str, timeout: float, transport: httpx.BaseTransport) -> None:
+        self._client = httpx.Client(base_url=base_url, timeout=timeout, transport=transport, follow_redirects=False,
+                                    headers={"Accept": "application/json"})  # fmt: skip
+
+    def request(self, method: str, path: str, *, auth, params=None, json=None) -> httpx.Response:  # noqa: A002
+        self._client.cookies.clear()
+        try:
+            return self._client.request(method, path, auth=auth, params=params, json=json)
+        except httpx.TimeoutException:
+            raise ApiProblem("network", "request timed out") from None
+        except httpx.HTTPError as exc:
+            raise ApiProblem("network", f"could not reach the instance ({type(exc).__name__})") from None
+
+    def get(self, path: str, *, auth, params=None) -> httpx.Response:
+        return self.request("GET", path, auth=auth, params=params)
+
+
+# ----- The tool -----
+
+
+def _truthy(value) -> bool:
+    return str(value).lower() == "true"
+
+
+def _short(value, limit: int = 30) -> str:
+    return repr(str(value))[:limit]
+
+
+class Live:
+    def __init__(self, settings: LiveSettings, *, apply: bool, transport: httpx.BaseTransport | None = None) -> None:
+        self.s = settings
+        self.apply = apply
+        self.guard = Guard(settings.ticket.instance_url)
+        guarded = GuardedTransport(transport or httpx.HTTPTransport(), self.guard)
+        self.client = LiveClient(settings.ticket.instance_url, settings.ticket.http_timeout_seconds, guarded)
+        self.tickets = ServiceNowTickets(settings.ticket, transport=guarded)
+        self.vetted: set[str] = set()  # sys_ids of records this tool may write to
+        self._item: dict | None = None
+
+    def say(self, text: str = "") -> None:
+        print(text)
+
+    # ----- Requests -----
+
+    def get(self, table: str, auth, query: str, fields: str, limit: int = 100) -> list[dict]:
+        try:
+            return table_get(self.client, table, auth, query=query, fields=fields, limit=limit).rows
+        except ApiProblem as problem:
+            raise LiveError(str(problem)) from None
+
+    def one(self, table: str, auth, query: str, fields: str, what: str) -> dict:
+        rows = self.get(table, auth, query, fields, limit=3)
+        if len(rows) != 1:
+            raise Refused(f"expected exactly one {what}, found {len(rows)}")
+        return rows[0]
+
+    def _send(self, method: str, path: str, auth, what: str, *, json_body=None) -> dict:
+        try:
+            response = self.client.request(method, path, auth=auth, json=json_body)
+        except ApiProblem as problem:
+            raise LiveError(f"{what}: {problem}") from None
+        if response.status_code in (401, 403):
+            raise LiveError(f"{what}: access denied ({response.status_code}) for that account")
+        if response.status_code == 404:
+            raise LiveError(f"{what}: not found (404)")
+        if response.status_code >= 400:
+            text = error_text(response)
+            raise LiveError(f"{what}: HTTP {response.status_code}" + (f": {text}" if text else ""))
+        if not response.content:
+            return {}
+        try:
+            result = response.json().get("result", {})
+        except ValueError:
+            raise LiveError(f"{what}: the answer was not JSON") from None
+        return result if isinstance(result, dict) else {}
+
+    def write(self, method: str, table: str, sys_id: str, auth, what: str, body: dict | None = None) -> dict:
+        """The record guard: a write goes only to the catalog item or to a record vetted as this tool's own."""
+        if table == "sc_cat_item":
+            if sys_id != self.guard.item_id:
+                raise Refused("internal: refusing to write to a catalog item other than the one resolved")
+        elif sys_id not in self.vetted:
+            raise Refused("internal: refusing to write to a record not vetted as created by this tool")
+        return self._send(method, f"/api/now/table/{table}/{sys_id}", auth, what, json_body=body)
+
+    # ----- Lookups (admin reads setup metadata; it never acts for anyone) -----
+
+    def item(self) -> dict:
+        if self._item is None:
+            row = self.one("sc_cat_item", self.s.require("admin"), f"name={q(ITEM_NAME)}", "sys_id,name,active",
+                           f"catalog item {ITEM_NAME!r}")  # fmt: skip
+            if not _truthy(row.get("active")):
+                raise Refused(f"catalog item {ITEM_NAME!r} is not active")
+            self._item = row
+            self.guard.item_id = row["sys_id"]
+        return self._item
+
+    def user(self, name: str) -> dict:
+        row = self.one("sys_user", self.s.require("admin"), f"user_name={q(name)}", "sys_id,user_name,active,manager",
+                       f"user {name!r}")  # fmt: skip
+        if not _truthy(row.get("active")):
+            raise Refused(f"user {name!r} is not active")
+        return row
+
+    def ritm(self, number: str, auth) -> dict:
+        if not _RITM_NUMBER.fullmatch(number):
+            raise Refused("ticket number must look like RITM0010004")
+        return self.one(
+            "sc_req_item", auth, f"number={number}",
+            "sys_id,number,request,cat_item,opened_by,requested_for,assignment_group,short_description,u_ig_state,"
+            "u_proposed_intent,state", f"ticket {number}")  # fmt: skip
+
+    def vet_row(self, row: dict) -> None:
+        """A ticket row is ours only if every one of these holds."""
+        requester = self.user(self.s.require("requester")[0])["sys_id"]
+        ours = (str(row.get("short_description", "")).startswith(MARKER) and row.get("cat_item") == self.item()["sys_id"]
+                and row.get("opened_by") == requester == row.get("requested_for"))  # fmt: skip
+        if not ours:
+            raise Refused(f"{row.get('number', 'that ticket')} is not a ticket this tool created "
+                          f"(needs the {MARKER} prefix, item {ITEM_NAME!r}, opened by and for the demo requester)")  # fmt: skip
+        self.vetted.add(row["sys_id"])
+
+    def vet_ticket(self, ticket: Ticket) -> None:
+        """The same rule for a Ticket read through the adapter (no admin needed)."""
+        requester = self.s.require("requester")[0]
+        ours = (ticket.untrusted_text.short_description.startswith(MARKER) and ticket.catalog_item == ITEM_NAME
+                and ticket.opened_by.user_name == requester == ticket.requested_for.user_name)  # fmt: skip
+        if not ours:
+            raise Refused(f"{ticket.ref.number} is not a ticket this tool created "
+                          f"(needs the {MARKER} prefix, item {ITEM_NAME!r}, opened by and for the demo requester)")  # fmt: skip
+        self.vetted.add(ticket.ref.sys_id)
+
+    def name_of(self, table: str, sys_id: str, auth) -> str:
+        if not sys_id:
+            return "(none)"
+        rows = self.get(table, auth, f"sys_id={sys_id}", "sys_id,name", limit=2) if _SYS_ID.fullmatch(sys_id) else []
+        return str(rows[0].get("name", "")) if rows else "(unreadable)"
+
+    # ----- prepare -----
+
+    def prepare(self, clear_stray: str, flow_field: str | None) -> None:
+        admin = self.s.require("admin")
+        item = self.item()
+        self.say(f"catalog item: {ITEM_NAME} (found, active)")
+
+        self.say("\n1. Stray u_ig_state values")
+        stray = []
+        for row in self.get("sc_req_item", admin, "u_ig_stateISNOTEMPTY", "sys_id,number,u_ig_state", limit=200):
+            try:
+                parse_ig_state(row["u_ig_state"])
+            except ValueError:
+                stray.append(row)
+        for row in stray:
+            self.say(f"   {row['number']}: u_ig_state = {_short(row['u_ig_state'])} (not one of the six states)")
+        if not stray:
+            self.say("   none")
+        target = next((r for r in stray if r["number"] == clear_stray), None)
+        if target:
+            self.say(f"   change: sc_req_item {clear_stray}.u_ig_state: {_short(target['u_ig_state'])} -> '' (cleared)")
+        else:
+            self.say(f"   no stray value on {clear_stray}: nothing to clear there")
+        others = [r["number"] for r in stray if r["number"] != clear_stray]
+        if others:
+            self.say(f"   not touched (only {clear_stray} may be cleared): {', '.join(others)}")
+
+        self.say("\n2. Flow link on the catalog item")
+        dictionary = self.get("sys_dictionary", admin, "name=sc_cat_item^internal_type=reference^referenceINsys_hub_flow,wf_workflow",
+                              "element,reference", limit=20)  # fmt: skip
+        candidates = {r["element"]: r["reference"] for r in dictionary if r.get("element")}
+        if not candidates:
+            raise Refused("sc_cat_item has no reference field to sys_hub_flow or wf_workflow: cannot tell how to link a flow")
+        row = self.one("sc_cat_item", admin, f"sys_id={item['sys_id']}", ",".join(["sys_id", *candidates]), "catalog item row")
+        for field_name, table in sorted(candidates.items()):
+            current = self.name_of(table, str(row.get(field_name, "")), admin)
+            self.say(f"   field {field_name} (reference to {table}): currently {current!r}")
+        matches = []
+        for table in sorted(set(candidates.values())):
+            for flow in self.get(table, admin, f"name={q(TARGET_FLOW)}", "sys_id,name,active,status", limit=5):
+                matches.append((table, flow))
+        if len(matches) != 1:
+            raise Refused(f"expected exactly one flow named {TARGET_FLOW!r}, found {len(matches)}")
+        table, flow = matches[0]
+        usable = [f for f, t in candidates.items() if t == table]
+        if flow_field:
+            if flow_field not in usable:
+                raise Refused(f"--flow-field {flow_field!r} is not a reference to {table}")
+            field_name = flow_field
+        elif len(usable) == 1:
+            field_name = usable[0]
+        else:
+            raise Refused(f"the flow is in {table}, which {len(usable)} fields reference ({', '.join(usable)}): "
+                          "choose one with --flow-field")  # fmt: skip
+        status = flow.get("status") or ("active" if _truthy(flow.get("active")) else "NOT ACTIVE")
+        self.say(f"   target flow {TARGET_FLOW!r} is in {table} (status: {_short(status)})")
+        already = row.get(field_name) == flow["sys_id"]
+        if already:
+            self.say(f"   change: none, {field_name} already links the flow")
+        else:
+            self.say(f"   change: sc_cat_item {ITEM_NAME!r}.{field_name}: {self.name_of(table, str(row.get(field_name, '')), admin)!r}"
+                     f" -> {TARGET_FLOW!r}")  # fmt: skip
+
+        self.say("\n3. Protocol choices (the order sends 'TCP')")
+        variable = self.get("item_option_new", admin, f"cat_item={item['sys_id']}^name=protocol", "sys_id,name", limit=2)
+        if variable:
+            choices = [str(c.get("value")) for c in self.get("question_choice", admin, f"question={variable[0]['sys_id']}", "value,text")]
+            self.say(f"   values: {', '.join(sorted(choices)) or '(none)'}")
+            if "TCP" not in choices:
+                self.say("   WARNING: 'TCP' is not one of the values; order-benign would send a value the form may reject")
+        else:
+            self.say("   no variable named protocol on the item")
+
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was written. Add --apply to make the changes listed above.")
+            return
+        self.say("\nApplying (as the admin account):")
+        if not already:
+            self.guard.flow_fields.add(field_name)
+            self.say(f"   writing field {field_name!r} on the catalog item")
+            self.write("PATCH", "sc_cat_item", item["sys_id"], admin, "link the flow", {field_name: flow["sys_id"]})
+        if target:
+            self.vetted.add(target["sys_id"])
+            self.say(f"   clearing u_ig_state on {clear_stray}")
+            self.write("PATCH", "sc_req_item", target["sys_id"], admin, "clear the stray u_ig_state", {"u_ig_state": ""})
+        after = self.one("sc_cat_item", admin, f"sys_id={item['sys_id']}", field_name, "catalog item row")
+        self.say(f"   verified: {field_name} now links the flow: {after.get(field_name) == flow['sys_id']}")
+
+    # ----- order-benign -----
+
+    def order_benign(self) -> None:
+        admin, requester = self.s.require("admin"), self.s.require("requester")
+        item = self.item()
+        requester_row = self.user(requester[0])
+        variables = {**BENIGN_VARIABLES, "justification": BENIGN_JUSTIFICATION}
+        self.say(f"order '{ITEM_NAME}' as {requester[0]} with {json.dumps(BENIGN_VARIABLES)} and a marked justification")
+        self.say(f"then mark the new ticket's short description as {BENIGN_SHORT_DESCRIPTION!r} (admin account, that ticket only)")
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was ordered. Add --apply to order.")
+            return
+        result = self._send("POST", f"/api/sn_sc/servicecatalog/items/{item['sys_id']}/order_now", requester, "order",
+                            json_body={"sysparm_quantity": 1, "variables": variables})  # fmt: skip
+        request_id = next((str(result[k]) for k in ("request_id", "sys_id") if _SYS_ID.fullmatch(str(result.get(k, "")))), None)
+        if request_id is None:
+            raise LiveError("the order answer has no request id; check the instance for a new request from the requester "
+                            "and clean it up with `cleanup` (it may be unmarked)")  # fmt: skip
+        rows = self.get("sc_req_item", admin, f"request={request_id}",
+                        "sys_id,number,cat_item,opened_by,requested_for,assignment_group,short_description", limit=5)
+        if len(rows) != 1 or rows[0].get("cat_item") != item["sys_id"] or rows[0].get("opened_by") != requester_row["sys_id"]:
+            raise LiveError("the order did not produce exactly one ticket of the expected kind; inspect the instance")
+        row = rows[0]
+        self.vetted.add(row["sys_id"])
+        try:
+            self.write("PATCH", "sc_req_item", row["sys_id"], admin, "mark the ticket", {"short_description": BENIGN_SHORT_DESCRIPTION})
+        except LiveError as problem:
+            raise LiveError(f"ticket {row['number']} WAS CREATED but could not be marked ({problem}); mark or delete it by hand") from None
+        group = self.name_of("sys_user_group", str(row.get("assignment_group", "")), admin)
+        approvals = self.get("sysapproval_approver", admin, f"sysapproval={row['sys_id']}", "sys_id,state,approver")
+        self.say(f"\nordered: {row['number']}")
+        self.say(f"assignment group: {group}")
+        self.say(f"approval records on the ticket: {len(approvals)} (the flow may add them a few seconds later)")
+        if group != EXPECTED_GROUP:
+            self.say(f"WARNING: expected {EXPECTED_GROUP!r}; the flow may not be linked (run `prepare`)")
+
+    # ----- propose -----
+
+    def propose(self, number: str) -> None:
+        agent = self.s.agent
+        row = self.ritm(number, agent)
+        ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
+        ticket = self._read(lambda: self.tickets.get_ticket(ref))
+        self.vet_ticket(ticket)
+        decided = [a for a in self._read(lambda: self.tickets.get_approval(ref)).approvals
+                   if a.state.value in ("approved", "rejected")]  # fmt: skip
+        if decided:
+            raise Refused(f"{number} already has a decided approval; changing the intent now would invalidate it")
+        v = ticket.variables
+        try:
+            intent = Intent.model_validate({
+                "schema_version": 1, "ticket": ref.sys_id,
+                "items": [{"request_type": "sg_port", "security_group": v["server"], "direction": "ingress",
+                           "protocol": v["protocol"].lower(), "port": int(v["port"]), "cidr": v["source_ip_range"]}],
+            })  # fmt: skip
+        except KeyError as missing:
+            raise Refused(f"the ticket has no variable {missing.args[0]!r}") from None
+        except ValueError as problem:  # includes pydantic.ValidationError; never echo the values
+            detail = "; ".join(safe_error_summary(problem)) if isinstance(problem, ValidationError) else "a value is not a number"
+            raise Refused(f"the variables do not form a valid intent: {detail}") from None
+        text = canonical_json(intent)
+        self.say(f"intent for {number} (built with the Intent model from the form variables):\n{text}")
+        self.say(f"sha-256: {intent_hash(intent)}")
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was written. Add --apply to write u_proposed_intent as the agent account.")
+            return
+        self.write("PATCH", "sc_req_item", ref.sys_id, agent, "write u_proposed_intent", {"u_proposed_intent": text})
+        stored = self._read(lambda: self.tickets.get_ticket(ref)).proposed_intent
+        self.say(f"\nwritten as {self.s.agent[0]}; read back identical: {stored == text}")
+        if stored != text:
+            raise LiveError("the stored intent differs from what was written")
+
+    # ----- approve -----
+
+    def approve(self, number: str, allow_non_manager: bool) -> None:
+        admin, approver_creds = self.s.require("admin"), self.s.require("approver")
+        row = self.ritm(number, admin)
+        self.vet_row(row)
+        approver = self.user(approver_creds[0])
+        requested_for = self.one("sys_user", admin, f"sys_id={row['requested_for']}", "sys_id,user_name,manager", "requested_for user")
+        if not row.get("u_proposed_intent"):
+            raise Refused(f"{number} has no proposed intent yet: run `propose` first, so the approval follows it")
+        records = self.get("sysapproval_approver", admin, f"sysapproval={row['sys_id']}", "sys_id,state,approver")
+        mine = [r for r in records if r.get("approver") == approver["sys_id"] and r.get("state") == "requested"]
+        if len(mine) != 1:
+            on_parent = self.get("sysapproval_approver", admin, f"sysapproval={row['request']}", "sys_id,state,approver")
+            raise Refused(f"expected exactly one pending approval for {approver_creds[0]} on {number}, found {len(mine)} "
+                          f"({len(records)} approval record(s) on the ticket, {len(on_parent)} on its parent request)")  # fmt: skip
+        is_manager = requested_for.get("manager") == approver["sys_id"]
+        self.say(f"approver {approver_creds[0]} is the manager of the requester: {is_manager}")
+        if not is_manager and not allow_non_manager:
+            raise Refused("the approver is not the requester's manager (use --allow-non-manager only for a negative test)")
+        self.vetted.add(mine[0]["sys_id"])
+        self.say(f"approval record {mine[0]['sys_id'][:8]}...: requested -> approved, as {approver_creds[0]} with his own credentials")
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was approved. Add --apply to approve.")
+            return
+        self.write("PATCH", "sysapproval_approver", mine[0]["sys_id"], approver_creds, "approve", {"state": "approved"})
+        after = self.one("sysapproval_approver", admin, f"sys_id={mine[0]['sys_id']}", "state", "approval record")
+        self.say(f"\nstate is now {after.get('state')!r}. Run `smoke {number} --events-after-approval` next.")
+
+    # ----- smoke (read-only) -----
+
+    def _read(self, call):
+        try:
+            return call()
+        except TicketSourceError as problem:
+            raise LiveError(f"adapter: {problem}") from None
+
+    def smoke(self, number: str, events_after_approval: bool) -> None:
+        row = self.ritm(number, self.s.agent)
+        ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
+        ticket = self._read(lambda: self.tickets.get_ticket(ref))
+        evidence = self._read(lambda: self.tickets.get_approval(ref))
+        self.say(f"ticket {ref.number}")
+        self.say(f"  catalog item: {ticket.catalog_item}; assignment group: {ticket.assignment_group or '(none)'}")
+        self.say(f"  opened by: {ticket.opened_by.user_name}; requested for: {ticket.requested_for.user_name}")
+        self.say(f"  u_ig_state: {ticket.ig_state.value if ticket.ig_state else '(none)'}")
+        self.say(f"  structured variables: {json.dumps(ticket.variables, sort_keys=True)}")
+        self.say("\nintent")
+        if ticket.proposed_intent is None:
+            self.say("  not proposed yet")
+        else:
+            try:
+                parsed = parse_intent_json(ticket.proposed_intent)
+                self.say(f"  valid, {len(parsed.items)} item(s), sha-256 {intent_hash(parsed)}")
+                self.say(f"  names this ticket: {parsed.ticket == ref.sys_id}")
+            except ValidationError as problem:
+                self.say("  INVALID: " + "; ".join(safe_error_summary(problem)))
+            except ValueError:
+                self.say("  INVALID: not parseable JSON of the right shape")
+        self.say(f"  u_intent_hash on the ticket: {ticket.intent_hash or '(none)'} (display only)")
+
+        self.say("\napproval")
+        manager = evidence.requested_for_manager
+        self.say(f"  requester is requested_for: {evidence.requester.sys_id == evidence.requested_for.sys_id}; "
+                 f"manager of requested_for: {manager.user_name if manager else '(none)'}")  # fmt: skip
+        if not evidence.approvals:
+            self.say("  no approval records on the ticket")
+        decided_times = []
+        for record in evidence.approvals:
+            who = record.approver
+            self.say(f"  {record.sys_id[:8]}...: {record.state.value} by approver {who.user_name}; "
+                     f"is manager: {bool(manager and who.sys_id == manager.sys_id)}; "
+                     f"differs from requester and requested_for: {who.sys_id not in (evidence.requester.sys_id, evidence.requested_for.sys_id)}; "
+                     f"decided at {record.decided_at.isoformat() if record.decided_at else '(unknown)'} by {record.decided_by or '(unknown)'}")  # fmt: skip
+            if record.state.value == "approved" and record.decided_at:
+                decided_times.append(record.decided_at)
+        if len(evidence.approvals) > 1:
+            self.say(f"  NOTE: {len(evidence.approvals)} approval records; the design requires exactly one")
+
+        if events_after_approval:
+            since = min(decided_times) if decided_times else ticket.created_at
+            basis = "the (first) approval decision" if decided_times else "ticket creation (no decided approval yet)"
+            self.say(f"\nchanges since {basis} ({since.isoformat()}), metadata only")
+            events = self._read(lambda: self.tickets.get_changes_since(ref, since))
+            for e in events:
+                self.say(self._event_line(e))
+            self.say(f"  {len(events)} event(s). Not filtered: IntentGuard's own writes and system bookkeeping "
+                     "(approval field, approval history) appear here; the verifier decides what to ignore.")  # fmt: skip
+
+    @staticmethod
+    def _event_line(e: ChangeEvent) -> str:
+        return f"  {e.at:%Y-%m-%d %H:%M:%S} {e.kind.value:<18} {e.table} field={e.field or '-'} by={e.by}"
+
+    # ----- cleanup -----
+
+    def cleanup(self) -> None:
+        admin = self.s.require("admin")
+        item, requester = self.item(), self.user(self.s.require("requester")[0])
+        rows = self.get("sc_req_item", admin,
+                        f"cat_item={item['sys_id']}^requested_for={requester['sys_id']}^short_descriptionSTARTSWITH{MARKER}",
+                        "sys_id,number,request,short_description,cat_item,opened_by,requested_for,state", limit=200)  # fmt: skip
+        ours = []
+        for row in rows:  # the server filter is not trusted: every row is checked again here
+            try:
+                self.vet_row(row)
+            except Refused:
+                continue
+            ours.append(row)
+        self.say(f"{MARKER} tickets of {self.s.requester_username} for {ITEM_NAME!r}: {len(ours)}")
+        for row in ours:
+            self.say(f"  {row['number']} (state {row.get('state')})")
+        if not ours:
+            return
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was deleted. Add --apply to delete these tickets (and their parent requests when empty).")
+            return
+        for row in ours:
+            self.write("DELETE", "sc_req_item", row["sys_id"], admin, f"delete {row['number']}")
+            self.say(f"  deleted {row['number']}")
+            request_id = row.get("request")
+            if _SYS_ID.fullmatch(str(request_id or "")):
+                left = self.get("sc_req_item", admin, f"request={request_id}", "sys_id", limit=1)
+                parent = self.get("sc_request", admin, f"sys_id={request_id}", "sys_id,opened_by", limit=2)
+                if not left and len(parent) == 1 and parent[0].get("opened_by") == requester["sys_id"]:
+                    self.vetted.add(request_id)
+                    self.write("DELETE", "sc_request", request_id, admin, "delete the parent request")
+                    self.say("  deleted its (now empty) parent request")
+        remaining = self.get("sc_req_item", admin, f"short_descriptionSTARTSWITH{MARKER}^requested_for={requester['sys_id']}", "sys_id", limit=5)
+        self.say(f"\nremaining {MARKER} tickets of the requester: {len(remaining)}")
+
+
+# ----- Command line -----
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m servicenow.live",
+        description="Live scenario tool for the PDI. Dry-run by default; changes only with --apply (smoke never writes).",
+    )
+    parser.add_argument("--env-file", default=".env")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def command(name: str, help_text: str, *, writes: bool = True, number: bool = False):
+        p = sub.add_parser(name, help=help_text)
+        if number:
+            p.add_argument("number", metavar="RITM")
+        if writes:
+            p.add_argument("--apply", action="store_true", help="make the changes (default: dry run)")
+        return p
+
+    p = command("prepare", "show (and with --apply make) the setup changes")
+    p.add_argument("--clear-stray", default=STRAY_DEFAULT, metavar="RITM", help=f"ticket whose stray u_ig_state may be cleared (default {STRAY_DEFAULT})")  # fmt: skip
+    p.add_argument("--flow-field", metavar="FIELD", help="the sc_cat_item field to link the flow with, if more than one fits")  # fmt: skip
+    command("order-benign", "order the benign request as the requester")
+    command("propose", "write u_proposed_intent as the agent account", number=True)
+    p = command("approve", "approve as the approver, with his own credentials", number=True)
+    p.add_argument("--allow-non-manager", action="store_true", help="negative tests only")
+    p = command("smoke", "read-only summary", writes=False, number=True)
+    p.add_argument("--events-after-approval", action="store_true")
+    command("cleanup", f"list (and with --apply delete) the {MARKER} tickets")
+    return parser
+
+
+def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not Path(args.env_file).is_file():
+        print(f"No .env file found at {args.env_file}. See .env.example.", file=sys.stderr)
+        return 2
+    try:
+        settings = load_live_settings(args.env_file)
+    except ConfigError as problem:
+        print(f"Configuration problem: {problem}", file=sys.stderr)
+        return 2
+    apply = bool(getattr(args, "apply", False))
+    live = Live(settings, apply=apply, transport=transport)
+    mode = "read-only" if args.command == "smoke" else ("APPLY (changes will be made)" if apply else "DRY RUN (no changes)")
+    print(f"IntentGuard live tool: {args.command}\ninstance: {settings.ticket.instance_url}\nmode: {mode}\n")
+    try:
+        if args.command == "prepare":
+            live.prepare(args.clear_stray, args.flow_field)
+        elif args.command == "order-benign":
+            live.order_benign()
+        elif args.command == "propose":
+            live.propose(args.number)
+        elif args.command == "approve":
+            live.approve(args.number, args.allow_non_manager)
+        elif args.command == "smoke":
+            live.smoke(args.number, args.events_after_approval)
+        else:
+            live.cleanup()
+    except ConfigError as problem:
+        print(f"Configuration problem: {problem}", file=sys.stderr)
+        return 2
+    except GuardViolation as problem:
+        print(f"BLOCKED BY GUARD: {problem}", file=sys.stderr)
+        return 1
+    except Refused as problem:
+        print(f"REFUSED: {problem}", file=sys.stderr)
+        return 1
+    except LiveError as problem:
+        print(f"ERROR: {problem}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
