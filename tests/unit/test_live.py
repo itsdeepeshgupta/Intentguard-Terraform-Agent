@@ -911,3 +911,77 @@ def test_smoke_still_reads_only(run, fake):
     fake.make_test_ticket("RITM0010100")
     run("smoke", "RITM0010100", "--events-after-approval")
     assert methods(fake) == {"GET"} and fake.writes == []
+
+
+# ----- smoke: blocking events after approval -----
+
+
+def add_observed_bookkeeping(fake, ritm):
+    """The four events the real instance wrote after RITM0010009 was approved, on the fake ticket."""
+    approval = hid(f"apr-{ritm['number']}-{fake.ids[RAVI[0]]}")
+    audit = fake.tables["sys_audit"]
+    audit.append({"sys_id": hid("o1"), "tablename": "sysapproval_approver", "documentkey": approval, "fieldname": "approval_source",
+                  "newvalue": "x", "user": RAVI[0], "sys_created_on": "2026-11-22 12:00:00"})  # fmt: skip
+    audit.append({"sys_id": hid("o2"), "tablename": "sc_req_item", "documentkey": ritm["sys_id"], "fieldname": "approval",
+                  "newvalue": "approved", "user": RAVI[0], "sys_created_on": "2026-11-22 12:00:01"})  # fmt: skip
+    audit.append({"sys_id": hid("o4"), "tablename": "sc_req_item", "documentkey": ritm["sys_id"], "fieldname": "approval_set",
+                  "newvalue": "x", "user": "system", "sys_created_on": "2026-11-22 12:00:01"})  # fmt: skip
+    fake.tables["sys_journal_field"].append({"sys_id": hid("o3"), "element_id": ritm["sys_id"], "element": "approval_history", "value": SECRET_TEXT,
+                                             "sys_created_by": "system", "sys_created_on": "2026-11-22 12:00:01"})  # fmt: skip
+
+
+def approved_ticket_with_bookkeeping(run, fake):
+    scenario_up_to_approval(run, fake)
+    ritm = next(r for r in fake.tables["sc_req_item"] if r["number"] == "RITM0010100")
+    add_observed_bookkeeping(fake, ritm)
+    return ritm
+
+
+def test_smoke_reports_zero_blocking_events_for_the_observed_ritm0010009_pattern(run, fake):
+    approved_ticket_with_bookkeeping(run, fake)
+    code, out, _ = run("smoke", "RITM0010100", "--events-after-approval")
+    assert code == 0 and "4 event(s)" in out  # all four are listed above ...
+    assert "blocking events: 0" in out and "BLOCKING" not in out  # ... and none of them blocks
+    assert out.index("blocking events: 0") > out.index("4 event(s)")
+    assert SECRET_TEXT not in out
+
+
+def test_smoke_lists_a_requester_comment_as_blocking_with_table_field_actor_and_time(run, fake):
+    ritm = approved_ticket_with_bookkeeping(run, fake)
+    fake.tables["sys_journal_field"].append({"sys_id": hid("c1"), "element_id": ritm["sys_id"], "element": "comments", "value": SECRET_TEXT,
+                                             "sys_created_by": ANITA[0], "sys_created_on": "2026-11-22 13:00:00"})  # fmt: skip
+    code, out, _ = run("smoke", "RITM0010100", "--events-after-approval")
+    assert code == 0 and "5 event(s)" in out and "blocking events: 1" in out
+    assert "BLOCKING 2026-11-22 13:00:00 sc_req_item.comments by anita.verma (comment)" in out
+    assert out.count("BLOCKING") == 1 and SECRET_TEXT not in out
+
+
+def test_smoke_lists_a_rewrite_of_the_intent_by_the_approver_as_blocking(run, fake):
+    ritm = approved_ticket_with_bookkeeping(run, fake)
+    fake.tables["sys_audit"].append({"sys_id": hid("r1"), "tablename": "sc_req_item", "documentkey": ritm["sys_id"], "fieldname": "u_proposed_intent",
+                                     "newvalue": "x", "user": RAVI[0], "sys_created_on": "2026-11-22 12:30:00"})  # fmt: skip
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert "blocking events: 1" in out and f"BLOCKING 2026-11-22 12:30:00 sc_req_item.u_proposed_intent by {RAVI[0]} (field)" in out
+
+
+def test_smoke_does_not_apply_the_rules_when_nothing_is_approved_yet(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert "not applicable: there is no decided approval" in out and "blocking events:" not in out
+
+
+def test_smoke_without_the_events_option_has_no_blocking_section(run, fake):
+    approved_ticket_with_bookkeeping(run, fake)
+    assert "blocking" not in run("smoke", "RITM0010100")[1]
+
+
+def test_the_blocking_section_makes_no_extra_requests_and_writes_nothing(run, fake, monkeypatch):
+    approved_ticket_with_bookkeeping(run, fake)
+    fake.requests.clear()
+    run("smoke", "RITM0010100", "--events-after-approval")
+    with_section = list(fake.requests)
+    fake.requests.clear()
+    monkeypatch.setattr(live.Live, "_blocking_section", lambda self, *a: None)
+    run("smoke", "RITM0010100", "--events-after-approval")
+    assert with_section == list(fake.requests) and with_section
+    assert methods(fake) == {"GET"} and fake.writes == []

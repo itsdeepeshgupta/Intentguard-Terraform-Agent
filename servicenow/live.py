@@ -37,6 +37,7 @@ from intentguard.ticket_source import ChangeEvent, Ticket, TicketRef, TicketSour
 from intentguard.ticket_source.servicenow import ServiceNowTickets
 from intentguard.ticket_source.snow_api import ApiProblem, error_text, q, table_get
 from intentguard.ticket_source.states import parse_ig_state
+from intentguard.verifier.post_approval import approver_of_record, blocking_events
 
 MARKER = "[IG-TEST]"
 ITEM_NAME = "Open Inbound Port"
@@ -777,6 +778,19 @@ class Live:
                 self.say(self._event_line(e))
             self.say(f"  {len(events)} event(s). Not filtered: IntentGuard's own writes and system bookkeeping "
                      "(approval field, approval history) appear here; the verifier decides what to ignore.")  # fmt: skip
+            self._blocking_section(events, decided_times, evidence, ticket)
+
+    def _blocking_section(self, events: list[ChangeEvent], decided_times: list, evidence, ticket: Ticket) -> None:
+        """The same events, passed through the post-approval rules (verifier/post_approval.py). No new requests."""
+        self.say("\nblocking events (after the allow-list and the agent's own writes are applied)")
+        if not decided_times:
+            self.say("  not applicable: there is no decided approval, so nothing can have changed after it")
+            return
+        blocking = blocking_events(events, decided_at=min(decided_times), approver_user_name=approver_of_record(evidence),
+                                   agent_user_name=self.s.ticket.username)  # fmt: skip
+        self.say(f"blocking events: {len(blocking)}")
+        for e in blocking:
+            self.say(f"  BLOCKING {e.at:%Y-%m-%d %H:%M:%S} {e.table}.{e.field or '-'} by {e.by} ({e.kind.value})")
 
     @staticmethod
     def _event_line(e: ChangeEvent) -> str:
