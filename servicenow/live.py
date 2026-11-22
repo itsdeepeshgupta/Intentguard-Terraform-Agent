@@ -36,6 +36,7 @@ from intentguard.intent import canonical_json, intent_hash, parse_intent_json, s
 from intentguard.intent.schema import Intent
 from intentguard.ticket_source import (
     ApprovalAlreadyDecidedError,
+    ApprovalState,
     ChangeEvent,
     IGState,
     InvalidTransitionError,
@@ -842,20 +843,43 @@ class Live:
         if len(evidence.approvals) > 1:
             self.say(f"  NOTE: {len(evidence.approvals)} approval records; the design requires exactly one")
 
+        rejected = [r for r in evidence.approvals if r.state is ApprovalState.REJECTED]
         if events_after_approval:
-            since = min(decided_times) if decided_times else ticket.created_at
-            basis = "the (first) approval decision" if decided_times else "ticket creation (no decided approval yet)"
+            if rejected:  # a rejection is a decision, but not an approval: there is nothing to compare changes against
+                since, basis = ticket.created_at, "ticket creation (the approval was rejected)"
+            elif decided_times:
+                since, basis = min(decided_times), "the (first) approval decision"
+            else:
+                since, basis = ticket.created_at, "ticket creation (no decided approval yet)"
             self.say(f"\nchanges since {basis} ({since.isoformat()}), metadata only")
+            for line in self._rejected_lines(rejected):
+                self.say(f"  {line}")
             events = self._read(lambda: self.tickets.get_changes_since(ref, since))
             for e in events:
                 self.say(self._event_line(e))
             self.say(f"  {len(events)} event(s). Not filtered: IntentGuard's own writes and system bookkeeping "
                      "(approval field, approval history) appear here; the verifier decides what to ignore.")  # fmt: skip
-            self._blocking_section(events, decided_times, evidence, ticket)
+            self._blocking_section(events, decided_times, evidence, ticket, rejected)
 
-    def _blocking_section(self, events: list[ChangeEvent], decided_times: list, evidence, ticket: Ticket) -> None:
+    @staticmethod
+    def _rejected_lines(rejected: list) -> list[str]:
+        """A rejected approval is decided, so it is never reported as 'no decided approval'. One line per record."""
+        return [
+            f"approval REJECTED at {r.decided_at:%Y-%m-%d %H:%M:%S} UTC by {r.approver.user_name}: there is no valid approval, "
+            "so a PR for this ticket must be blocked; the post-approval rules do not apply."
+            if r.decided_at else
+            f"approval REJECTED at (unknown time) by {r.approver.user_name}: there is no valid approval, "
+            "so a PR for this ticket must be blocked; the post-approval rules do not apply."
+            for r in rejected
+        ]
+
+    def _blocking_section(self, events: list[ChangeEvent], decided_times: list, evidence, ticket: Ticket, rejected: list) -> None:
         """The same events, passed through the post-approval rules (verifier/post_approval.py). No new requests."""
         self.say("\nblocking events (after the allow-list and the agent's own writes are applied)")
+        if rejected:
+            for line in self._rejected_lines(rejected):
+                self.say(f"  {line}")
+            return
         if not decided_times:
             self.say("  not applicable: there is no decided approval, so nothing can have changed after it")
             return

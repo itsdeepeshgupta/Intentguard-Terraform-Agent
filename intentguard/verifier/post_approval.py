@@ -9,8 +9,10 @@ this module, kept apart:
    (table, field, actor kind) triple is in the list AND it is after the decision. The actor must be the approver
    recorded on the approval record, or exactly "system". Nothing else is ever ignored by this list: not
    u_proposed_intent, not a catalog variable, not a comment, a work note or an attachment.
-2. AGENT_OWNED: IntentGuard's own writes (its work notes, and u_ig_state, state and u_intent_hash), only when
-   written by the agent account.
+2. AGENT_OWNED: IntentGuard's own writes, only when written by the agent account: its work-note journal entries
+   (kind WORK_NOTE) and the audited fields u_ig_state, state, u_intent_hash and work_notes (kind FIELD). On the real
+   instance one agent work note produces BOTH a journal entry and an audit row for the work_notes field, so both are
+   listed; nothing else about work_notes is excluded (another actor, or another table, still blocks).
 
 No ticket text is involved: the inputs are ChangeEvent metadata and the approval evidence.
 """
@@ -57,6 +59,7 @@ AGENT_OWNED_FIELDS: frozenset[tuple[str, str]] = frozenset({
     ("sc_req_item", "u_ig_state"),
     ("sc_req_item", "state"),
     ("sc_req_item", "u_intent_hash"),
+    ("sc_req_item", "work_notes"),  # the audit row that accompanies the agent's work-note journal entry
 })  # fmt: skip
 AGENT_WORK_NOTE_TABLE = "sc_req_item"
 

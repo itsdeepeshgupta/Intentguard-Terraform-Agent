@@ -59,9 +59,11 @@ Rule: any comment, attachment or field change by anyone after approval invalidat
 and the manager and including the parent request. An event in the same second as the decision counts as after.
 
 Exclusions (decided after Session 3, because IntentGuard's own writes would otherwise invalidate its approvals):
-1. Ignored: the agent's own work notes, and writes to exactly three fields, `u_ig_state`, `state` and
-   `u_intent_hash`, and only when written by the agent account. Never ignored: `u_proposed_intent` and every
-   catalog variable. A rewrite of `u_proposed_intent` after approval invalidates the approval.
+1. Ignored, only when written by the agent account: its work notes (the journal entry, kind WORK_NOTE), and
+   writes to exactly four fields of `sc_req_item`, `u_ig_state`, `state`, `u_intent_hash` and `work_notes` (the
+   audit row that accompanies a work note; one note is two events on the real instance, see section 4a). Never
+   ignored: `u_proposed_intent` and every catalog variable. A rewrite of `u_proposed_intent` after approval
+   invalidates the approval.
 2. The on-ticket `u_intent_hash` is display only and never trusted. The authoritative binding record lives in an
    IntentGuard-side store (SQLite, git-ignored, not on the ServiceNow ticket): canonical intent, hash, approval
    sys_id, approver, decision time, and a hash of the catalog-variable snapshot. The verifier recomputes
@@ -90,9 +92,27 @@ after the decision:
 | 08:31:00 | sc_req_item | approval_history | system |
 | 08:31:00 | sc_req_item | approval_set | system |
 
-Limits of this evidence, stated plainly: it is ONE API-driven approval on ONE PDI. It has not been checked for events
-that arrive late (after the 15 s), for an approval made in the UI (which may write other fields), or for a reject.
-Treat the list below as observed, not as complete.
+Later observations on the same PDI (all read with `smoke --events-after-approval`):
+
+- RITM0010010, approved by clicking in the UI as ravi.sharma: the same four events, all in the decision second itself,
+  09:42:09 UTC, and zero blocking events. So a UI approval wrote the same triples as the API approval.
+- RITM0010011, REJECTED in the UI as ravi.sharma: the same four bookkeeping events, all in the decision second,
+  09:45:00 UTC, as for an approval. No new triple was needed. A rejected approval is a decision but not an approval:
+  there is no valid approval, so a PR for that ticket must be blocked and the post-approval rules do not apply
+  (`smoke` says so, see below).
+- RITM0010009, after the approval: the agent's own writes were also read. A work note written by the agent produced
+  TWO events: an audit row (kind FIELD, sc_req_item.work_notes, by the agent account) and the journal entry (kind
+  WORK_NOTE). Only the journal entry was excluded, so `smoke` reported "blocking events: 1" for IntentGuard's own
+  note. Fixed: `sc_req_item.work_notes` by the agent (kind FIELD) is now on the agent-owned list. Nothing broader:
+  the same row by the requester, the approver, `system` or any other account still blocks, and so does the field on
+  any other table; the journal-entry rule is unchanged. The fakes now write both events for a work note.
+- On RITM0010009 the agent's `state` write appeared in the audit (09:12:34), with `u_ig_state`. `state` IS audited
+  in practice, although the dictionary flag that `--check` reads is off for it. Both fields are on the agent-owned
+  list, so the result does not depend on it.
+
+Limits of this evidence, stated plainly: it is one API approval, one UI approval and one UI reject, on ONE PDI. It
+has not been checked for events that arrive late (after the 15 s, or after the second a person reads them), for a
+delegated approval, or for other approval paths. Treat the list below as observed, not as complete.
 
 Decision: the verifier ignores exactly these five (table, field, actor kind) triples, and only for events after the
 decision (the same second counts as after). The actor kind is "approver_of_record" (the approver on the approval
@@ -180,8 +200,10 @@ Not in this schedule: the other four matchers and the full verifier engine (READ
   agent call ran as the agent (0 users visible). Fixed (cookies are dropped before every request), with a regression
   test and a fake that reproduces the behaviour. (2) The agent account cannot read `sys_journal_field`,
   `sys_attachment`, `sys_audit` or `sys_audit_delete` (404). Accepted as design: see the evidence account below.
-  (3) Audit flag on `state`: now a warning only (u_ig_state is the source of truth).
-  After the fixes: 23 passed, 0 failed, 1 warning (state not audited).
+  (3) Audit flag on `state`: now a warning only (u_ig_state is the source of truth). Correction made later: the
+  dictionary flag for `state` is off, yet the agent's `state` write does appear in `sys_audit` (RITM0010009, 09:12:34),
+  so the warning is about the flag, not about the audit trail.
+  After the fixes: 23 passed, 0 failed, 1 warning (the `state` dictionary flag).
 - Evidence account (decided after 4a): `SERVICENOW_EVIDENCE_USERNAME` / `SERVICENOW_EVIDENCE_PASSWORD`, optional,
   default = the agent account. It reads only the four evidence tables. `--check` probes them as that account.
 - Session 4b: `ServiceNowTickets` READ paths (list_new_tickets, get_ticket, get_changes_since, get_approval), built
@@ -238,8 +260,9 @@ Write paths (4c), all unverified live:
   a read-back error after a successful write.
 - W2. A PATCH of `state` on `sc_req_item` with 2, -5, 3 or 4 is accepted and not changed by a business rule.
   Closing an item (3 or 4) may start closure flows and cannot be undone by `set_state`: CLOSED is terminal.
-- W3. `state` is not audited on the PDI, so a state write produces no `sys_audit` event; `u_ig_state` and
-  `u_intent_hash` do. Both are covered by the agent-owned exclusions either way.
+- W3. (Corrected after a live run.) A state write DOES produce a `sys_audit` event: the agent's `state` write appeared
+  in the audit on RITM0010009 at 09:12:34, although the dictionary flag checked by `--check` is off for `state`.
+  `state`, `u_ig_state`, `u_intent_hash` and `work_notes` (the audit row of a note) are all on the agent-owned list.
 - W5. `u_proposed_intent` is 4000 characters on the PDI (checked by `--check`). `propose_intent` refuses a longer
   canonical intent before sending anything; the read-back would catch a silent truncation as well.
 - W4. The state is read, checked, then written, in separate requests (time of check to time of use). Two writers

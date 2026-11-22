@@ -1240,3 +1240,130 @@ def test_the_note_after_a_decision_is_not_a_blocking_event(run, fake):
                                              "sys_created_by": AGENT[0], "sys_created_on": "2026-11-22 12:40:00"})  # fmt: skip
     out = run("smoke", "RITM0010100", "--events-after-approval")[1]
     assert "work_note" in out and "blocking events: 0" in out
+
+
+# ----- smoke: a rejected approval is decided, but it is not an approval -----
+
+REJECTED_AT = "2026-11-22 09:45:00"
+REJECTED_LINE = ("approval REJECTED at 2026-11-22 09:45:00 UTC by ravi.shankar: there is no valid approval, so a PR for this ticket must be "
+                 "blocked; the post-approval rules do not apply.")
+
+
+def reject(fake, ritm, approver_id=None):
+    """What a UI reject by the approver leaves: the record in state rejected and the audit row of that change."""
+    approver_id = approver_id or fake.ids[RAVI[0]]
+    row = fake.row("sysapproval_approver", hid(f"apr-{ritm['number']}-{approver_id}"))
+    row["state"] = "rejected"
+    fake.tables["sys_audit"].append({"sys_id": hid(f"rej-{ritm['number']}"), "tablename": "sysapproval_approver", "documentkey": row["sys_id"],
+                                     "fieldname": "state", "newvalue": "rejected", "user": RAVI[0], "sys_created_on": REJECTED_AT})  # fmt: skip
+    return row
+
+
+def test_a_rejected_approval_is_reported_under_the_events_heading_and_in_the_blocking_section(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    reject(fake, ritm)
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert out.count(REJECTED_LINE) == 2  # once under the events heading, once in the blocking section
+    events_part, blocking_part = out.split("\nblocking events (")
+    assert REJECTED_LINE in events_part and REJECTED_LINE in blocking_part
+    assert events_part.index("changes since") < events_part.index(REJECTED_LINE)  # directly under the heading
+    assert "changes since ticket creation (the approval was rejected)" in events_part
+    assert "no decided approval" not in out and "not applicable" not in out and "blocking events:" not in out
+
+
+def test_a_rejected_approval_does_not_run_the_post_approval_rules(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    reject(fake, ritm)
+    fake.tables["sys_journal_field"].append({"sys_id": hid("c1"), "element_id": ritm["sys_id"], "element": "comments", "value": SECRET_TEXT,
+                                             "sys_created_by": ANITA[0], "sys_created_on": "2026-11-22 13:00:00"})  # fmt: skip
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert "BLOCKING" not in out and "blocking events:" not in out and SECRET_TEXT not in out
+
+
+def test_the_rejected_message_needs_the_events_option_to_appear_in_the_events_and_blocking_sections(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    reject(fake, ritm)
+    out = run("smoke", "RITM0010100")[1]
+    assert "rejected by approver ravi.shankar" in out and "blocking" not in out and REJECTED_LINE not in out
+
+
+def test_a_rejected_approval_without_a_decision_time_says_so(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    fake.row("sysapproval_approver", hid(f"apr-RITM0010100-{fake.ids[RAVI[0]]}"))["state"] = "rejected"  # no audit row
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert "approval REJECTED at (unknown time) by ravi.shankar" in out and "no decided approval" not in out
+
+
+def test_two_records_one_rejected_prints_the_rejection_and_the_two_record_note(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    reject(fake, ritm)
+    fake.add_approval(ritm, fake.ids[ANITA[0]])  # a second record, still requested
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert out.count(REJECTED_LINE) == 2 and "NOTE: 2 approval records" in out
+    assert "no decided approval" not in out and "blocking events:" not in out
+
+
+def test_two_records_one_rejected_and_one_approved_is_still_a_rejection(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    reject(fake, ritm)
+    other = fake.add_approval(ritm, fake.ids[ANITA[0]])
+    other["state"] = "approved"
+    fake.tables["sys_audit"].append({"sys_id": hid("ap2"), "tablename": "sysapproval_approver", "documentkey": other["sys_id"], "fieldname": "state",
+                                     "newvalue": "approved", "user": ANITA[0], "sys_created_on": "2026-11-22 09:46:00"})  # fmt: skip
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert out.count(REJECTED_LINE) == 2 and "blocking events:" not in out and "BLOCKING" not in out
+    assert "changes since ticket creation (the approval was rejected)" in out  # not "since the (first) approval decision"
+    assert "the (first) approval decision" not in out
+
+
+def test_two_rejected_records_print_one_line_each(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    reject(fake, ritm)
+    other = fake.add_approval(ritm, fake.ids[ANITA[0]])
+    other["state"] = "rejected"
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert out.count("approval REJECTED at") == 4  # two records, each shown under the heading and in the blocking section
+
+
+def test_a_ticket_whose_approval_is_only_requested_keeps_the_old_wording(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert "ticket creation (no decided approval yet)" in out
+    assert "not applicable: there is no decided approval, so nothing can have changed after it" in out
+    assert "REJECTED" not in out
+
+
+def test_an_approved_ticket_is_unchanged_by_the_rejected_handling(run, fake):
+    scenario_up_to_approval(run, fake)
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert "blocking events:" in out and "REJECTED" not in out and "no decided approval" not in out
+
+
+def test_the_rejected_wording_makes_no_extra_requests_and_writes_nothing(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100")
+    reject(fake, ritm)
+    run("smoke", "RITM0010100", "--events-after-approval")
+    assert methods(fake) == {"GET"} and fake.writes == []
+
+
+def test_the_agents_note_and_state_written_after_the_approval_are_two_events_each_and_zero_blocking(run, fake):
+    """The live finding, end to end through the real commands: one note is a journal entry plus an audit row."""
+    scenario_up_to_approval(run, fake)
+    fake.agent_at = "2026-11-22 12:30:00"  # the agent writes after the approval of 12:00:00
+    assert run("note", "RITM0010100", "--apply")[0] == 0
+    assert run("set-state", "RITM0010100", "proposed", "--apply")[0] == 0
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    kinds = [line.split()[2] for line in out.splitlines() if line.startswith("  2026-11-22 12:30:00")]
+    assert sorted(kinds) == ["field", "field", "field", "work_note"]  # state, u_ig_state, and the note's audit row ...
+    assert out.count("field=work_notes by=intentguard.agent") == 2  # ... plus the journal entry: the note is two events
+    assert "field=u_ig_state by=intentguard.agent" in out and "field=state by=intentguard.agent" in out
+    assert "blocking events: 0" in out and "BLOCKING" not in out
+
+
+def test_the_same_note_by_the_requester_still_blocks_end_to_end(run, fake):
+    scenario_up_to_approval(run, fake)
+    ritm = next(r for r in fake.tables["sc_req_item"] if r["number"] == "RITM0010100")
+    fake.tables["sys_audit"].append({"sys_id": hid("wn1"), "tablename": "sc_req_item", "documentkey": ritm["sys_id"], "fieldname": "work_notes",
+                                     "newvalue": "", "user": ANITA[0], "sys_created_on": "2026-11-22 12:30:00"})  # fmt: skip
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert "blocking events: 1" in out and "BLOCKING 2026-11-22 12:30:00 sc_req_item.work_notes by anita.verma (field)" in out

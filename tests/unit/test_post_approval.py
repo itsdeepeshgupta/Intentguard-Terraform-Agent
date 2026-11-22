@@ -62,7 +62,8 @@ def test_actor_kinds_are_exactly_two():
 
 def test_the_agent_exclusions_are_a_separate_list_that_does_not_overlap():
     assert not {(a.table, a.field) for a in POST_APPROVAL_ALLOWLIST} & pa.AGENT_OWNED_FIELDS
-    assert pa.AGENT_OWNED_FIELDS == {("sc_req_item", "u_ig_state"), ("sc_req_item", "state"), ("sc_req_item", "u_intent_hash")}
+    assert pa.AGENT_OWNED_FIELDS == {("sc_req_item", "u_ig_state"), ("sc_req_item", "state"), ("sc_req_item", "u_intent_hash"),
+                                     ("sc_req_item", "work_notes")}  # fmt: skip
 
 
 # ----- Each triple is ignored -----
@@ -268,3 +269,153 @@ def test_the_observed_list_plus_one_real_change_blocks_on_exactly_that_change():
 def test_the_observed_list_blocks_when_the_approver_of_record_is_someone_else():
     blocked = blocking_events(observed(), decided_at=DECIDED, approver_user_name="priya", agent_user_name=AGENT)
     assert {(e.table, e.field, e.by) for e in blocked} == {("sysapproval_approver", "approval_source", APPROVER), ("sc_req_item", "approval", APPROVER)}
+
+
+# ----- The work_notes audit row (found live on RITM0010009) -----
+#
+# One agent work note produced TWO events on the real instance: the journal entry (kind WORK_NOTE) and an audit row
+# (kind FIELD, sc_req_item.work_notes, by the agent). Only the journal entry was excluded, so smoke reported one
+# blocking event for IntentGuard's own note.
+
+
+def agent_blocks(events, approver=APPROVER, decided=DECIDED):
+    return blocking_events(events, decided_at=decided, approver_user_name=approver, agent_user_name=AGENT)
+
+
+def notes_audit_row(by, *, table="sc_req_item", at=None):
+    return event(table, "work_notes", by, kind=ChangeKind.FIELD, at=at or datetime(2026, 11, 22, 9, 12, 34, tzinfo=timezone.utc))
+
+
+def test_the_work_notes_audit_row_by_the_agent_is_excluded():
+    row = notes_audit_row(AGENT)
+    assert is_agent_owned(row, AGENT) and agent_blocks([row]) == []
+
+
+@pytest.mark.parametrize("by", [REQUESTER, APPROVER, "system", ADMIN, "priya", "intentguard.agent2", "IntentGuard.Agent", "intentguard.agent "])
+def test_the_work_notes_audit_row_by_anyone_else_blocks(by):
+    row = notes_audit_row(by)
+    assert not is_agent_owned(row, AGENT) and not ignorable(row)
+    assert agent_blocks([row]) == [row]
+
+
+@pytest.mark.parametrize("table", ["sc_request", "sysapproval_approver", "sc_item_option", "sys_attachment", "task", "sc_req_item_extra"])
+def test_the_work_notes_audit_row_on_another_table_blocks_even_by_the_agent(table):
+    row = notes_audit_row(AGENT, table=table)
+    assert not is_agent_owned(row, AGENT) and agent_blocks([row]) == [row]
+
+
+def test_the_exclusion_covers_the_audit_row_only_for_field_events():
+    for kind in (ChangeKind.COMMENT, ChangeKind.ATTACHMENT, ChangeKind.ATTACHMENT_DELETED, ChangeKind.VARIABLE, ChangeKind.APPROVAL):
+        e = event("sc_req_item", "work_notes", AGENT, kind=kind)
+        assert not is_agent_owned(e, AGENT), kind
+
+
+def test_the_journal_entry_rule_is_unchanged():
+    assert is_agent_owned(event("sc_req_item", "work_notes", AGENT, kind=ChangeKind.WORK_NOTE), AGENT)
+    for by in (REQUESTER, APPROVER, "system"):
+        assert not is_agent_owned(event("sc_req_item", "work_notes", by, kind=ChangeKind.WORK_NOTE), AGENT)
+    assert not is_agent_owned(event("sc_request", "work_notes", AGENT, kind=ChangeKind.WORK_NOTE), AGENT)
+
+
+def test_no_other_field_is_added_for_the_agent():
+    assert {f for t, f in pa.AGENT_OWNED_FIELDS if t == "sc_req_item"} == {"u_ig_state", "state", "u_intent_hash", "work_notes"}
+    assert {t for t, _ in pa.AGENT_OWNED_FIELDS} == {"sc_req_item"}
+    for field in ("u_proposed_intent", "comments", "short_description", "assignment_group", "approval", "approval_history", "stage"):
+        assert not is_agent_owned(event("sc_req_item", field, AGENT), AGENT), field
+
+
+def test_the_allow_list_did_not_grow():
+    assert len(POST_APPROVAL_ALLOWLIST) == 5 and ("sc_req_item", "work_notes", "system") not in {
+        (a.table, a.field, a.actor.value) for a in POST_APPROVAL_ALLOWLIST}  # fmt: skip
+
+
+# ----- The full blocking matrix: table x field x actor, with the two exception lists applied -----
+
+AGENT_FOUR = {"u_ig_state", "state", "u_intent_hash", "work_notes"}
+
+
+@pytest.mark.parametrize("table,field,actor", list(itertools.product(TABLES, FIELDS, ACTORS)))
+def test_an_event_blocks_unless_it_is_one_of_the_five_triples_or_one_of_the_agents_four_fields(table, field, actor):
+    e = event(table, field, ACTORS[actor])
+    excluded = (table, field, actor) in FIVE or (actor == "agent" and table == "sc_req_item" and field in AGENT_FOUR)
+    assert (agent_blocks([e]) == []) == excluded
+
+
+# ----- Regression: what the real instance wrote after RITM0010009 was approved -----
+
+
+def real_ritm0010009():
+    """Four approval bookkeeping events at the decision, then IntentGuard's own writes later: the state field, the
+    u_ig_state field, the audit row of the work note, and the journal entry of the same note."""
+    t = lambda h, m, s: datetime(2026, 11, 22, h, m, s, tzinfo=timezone.utc)  # noqa: E731
+    rid = "d120e700" + "0" * 24
+    return [
+        ChangeEvent(kind=ChangeKind.APPROVAL, table="sysapproval_approver", record_sys_id="1530eb00" + "0" * 24, field="approval_source", at=t(8, 30, 59), by=APPROVER),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id=rid, field="approval", at=t(8, 31, 0), by=APPROVER),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id=rid, field="approval_history", at=t(8, 31, 0), by="system"),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id=rid, field="approval_set", at=t(8, 31, 0), by="system"),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id=rid, field="state", at=t(9, 12, 34), by=AGENT),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id=rid, field="u_ig_state", at=t(9, 12, 34), by=AGENT),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id=rid, field="work_notes", at=t(9, 12, 34), by=AGENT),
+        ChangeEvent(kind=ChangeKind.WORK_NOTE, table="sc_req_item", record_sys_id=rid, field="work_notes", at=t(9, 12, 34), by=AGENT),
+    ]  # fmt: skip
+
+
+def test_the_real_ritm0010009_pattern_gives_zero_blocking_events():
+    approved = evidence(record(APPROVER))
+    events = real_ritm0010009()
+    assert len(events) == 8
+    assert blocking_events(events, decided_at=DECIDED, approver_user_name=approver_of_record(approved), agent_user_name=AGENT) == []
+
+
+def test_the_real_pattern_minus_the_new_exclusion_would_have_blocked_once():
+    """What smoke printed before the fix: the work_notes audit row was the single blocking event."""
+    without = [e for e in real_ritm0010009() if not (e.kind is ChangeKind.FIELD and e.field == "work_notes")]
+    assert blocking_events(without, decided_at=DECIDED, approver_user_name=APPROVER, agent_user_name=AGENT) == []
+    row = [e for e in real_ritm0010009() if e.kind is ChangeKind.FIELD and e.field == "work_notes"]
+    saved = pa.AGENT_OWNED_FIELDS
+    try:
+        pa.AGENT_OWNED_FIELDS = frozenset(saved - {("sc_req_item", "work_notes")})
+        assert blocking_events(row, decided_at=DECIDED, approver_user_name=APPROVER, agent_user_name=AGENT) == row
+    finally:
+        pa.AGENT_OWNED_FIELDS = saved
+
+
+@pytest.mark.parametrize("by", [REQUESTER, APPROVER, "system", ADMIN])
+def test_the_real_pattern_plus_a_work_notes_audit_row_by_someone_else_blocks_on_exactly_that_row(by):
+    intruder = notes_audit_row(by, at=datetime(2026, 11, 22, 9, 20, 0, tzinfo=timezone.utc))
+    blocked = agent_blocks([*real_ritm0010009(), intruder])
+    assert blocked == [intruder]
+
+
+def test_the_real_pattern_plus_the_work_notes_audit_row_on_another_table_blocks():
+    other = notes_audit_row(AGENT, table="sc_request", at=datetime(2026, 11, 22, 9, 20, 0, tzinfo=timezone.utc))
+    assert agent_blocks([*real_ritm0010009(), other]) == [other]
+
+
+# ----- Regression: the UI approval (RITM0010010) and the UI reject (RITM0010011) wrote the same four events -----
+
+
+def ui_events(second):
+    """All four bookkeeping events in the decision second itself, as observed for the UI approval and the UI reject."""
+    at = datetime(2026, 11, 22, *second, tzinfo=timezone.utc)
+    return [
+        ChangeEvent(kind=ChangeKind.APPROVAL, table="sysapproval_approver", record_sys_id="a" * 32, field="approval_source", at=at, by=APPROVER),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id="b" * 32, field="approval", at=at, by=APPROVER),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id="b" * 32, field="approval_history", at=at, by="system"),
+        ChangeEvent(kind=ChangeKind.FIELD, table="sc_req_item", record_sys_id="b" * 32, field="approval_set", at=at, by="system"),
+    ]  # fmt: skip
+
+
+def test_the_ui_approval_ritm0010010_gives_zero_blocking_events_in_the_decision_second():
+    decided = datetime(2026, 11, 22, 9, 42, 9, tzinfo=timezone.utc)
+    assert blocking_events(ui_events((9, 42, 9)), decided_at=decided, approver_user_name=APPROVER, agent_user_name=AGENT) == []
+
+
+def test_the_ui_reject_ritm0010011_wrote_the_same_triples_so_no_new_triple_was_needed():
+    decided = datetime(2026, 11, 22, 9, 45, 0, tzinfo=timezone.utc)
+    events = ui_events((9, 45, 0))
+    assert blocking_events(events, decided_at=decided, approver_user_name=APPROVER, agent_user_name=AGENT) == []
+    assert {(e.table, e.field) for e in events} == {("sysapproval_approver", "approval_source"), ("sc_req_item", "approval"),
+                                                   ("sc_req_item", "approval_history"), ("sc_req_item", "approval_set")}  # fmt: skip
+    assert len(POST_APPROVAL_ALLOWLIST) == 5

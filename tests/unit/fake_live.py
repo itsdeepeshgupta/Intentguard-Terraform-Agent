@@ -24,8 +24,9 @@ SECRET_TEXT = "SECRET-TICKET-TEXT-do-not-print"
 CREATED = "2026-11-22 11:00:00"  # when tickets, variables and approval records are created
 NOW = "2026-11-22 12:00:00"  # when a write by the tool happens (the approver's decision)
 AGENT_AT = "2026-11-22 11:30:00"  # when the agent account writes: before the approval, as in a real run
-# Fields the instance audits on sc_req_item. `state` is not audited on the PDI (the check warns about it).
-AUDITED_RITM_FIELDS = frozenset({"u_ig_state", "u_intent_hash", "u_proposed_intent"})
+# Fields the instance audits on sc_req_item. Observed on the PDI: the agent's state write and its work note both
+# appear in sys_audit (a work note is two events: this audit row and the journal entry).
+AUDITED_RITM_FIELDS = frozenset({"u_ig_state", "u_intent_hash", "u_proposed_intent", "state", "work_notes"})
 AGENT_FIELDS = frozenset({"u_proposed_intent", "u_ig_state", "state", "u_intent_hash", "work_notes"})
 
 
@@ -38,6 +39,7 @@ class LiveFake(FakeServiceNow):
         super().__init__()
         self.users.update({ANITA[0]: ANITA[1], RAVI[0]: RAVI[1]})
         self.writes: list[dict] = []  # method, path, user, body
+        self.agent_at = AGENT_AT  # tests move this after the approval to model the agent writing late
         self.drop_writes = False  # answer a PATCH with 200 but store nothing (a silently ignored write)
         self.override: dict[str, str] = {}  # values a "business rule" forces after a PATCH
         self.item_id = hid("item")
@@ -223,18 +225,17 @@ class LiveFake(FakeServiceNow):
                 return httpx.Response(403, json={"error": {"message": "Insufficient rights"}})
             if self.drop_writes:
                 return httpx.Response(200, json={"result": row})
-            at = AGENT_AT if user == AGENT[0] else NOW
+            at = self.agent_at if user == AGENT[0] else NOW
             body = dict(body)
+            audited = [name for name in body if table == "sc_req_item" and name in AUDITED_RITM_FIELDS]
             if table == "sc_req_item" and "work_notes" in body:  # a journal field: it adds an entry, it is not stored
                 self.tables["sys_journal_field"].append({"sys_id": hid(f"jn-{len(self.tables['sys_journal_field'])}"), "element_id": sys_id,
                                                          "element": "work_notes", "value": body.pop("work_notes"),
                                                          "sys_created_by": user, "sys_created_on": at})  # fmt: skip
-            if table == "sc_req_item":
-                for name in body:
-                    if name in AUDITED_RITM_FIELDS:
-                        self.tables["sys_audit"].append({"sys_id": hid(f"au-{len(self.tables['sys_audit'])}"), "tablename": table,
-                                                         "documentkey": sys_id, "fieldname": name, "newvalue": body[name],
-                                                         "user": user, "sys_created_on": at})  # fmt: skip
+            for name in audited:  # the value of a work note is never put in the audit row
+                self.tables["sys_audit"].append({"sys_id": hid(f"au-{len(self.tables['sys_audit'])}"), "tablename": table,
+                                                 "documentkey": sys_id, "fieldname": name, "newvalue": "" if name == "work_notes" else body[name],
+                                                 "user": user, "sys_created_on": at})  # fmt: skip
             row.update(body)
             row.update(self.override)
             row["sys_mod_count"] = str(int(row.get("sys_mod_count", "0")) + 1)

@@ -132,9 +132,11 @@ def test_agent_events_use_the_injected_clock_and_agent_name():
     mock.add_work_note(ref, "hello")
     mock.write_intent_hash(ref, "c" * 64)
     events = mock.get_changes_since(ref, datetime(2026, 11, 20, tzinfo=timezone.utc))
-    assert [(e.kind, e.by, e.at.second) for e in events] == [
-        (ChangeKind.WORK_NOTE, "agent-x", 0),
-        (ChangeKind.FIELD, "agent-x", 1),
+    # one work note is two events, as on the real instance: the journal entry and the audit row of work_notes
+    assert [(e.kind, e.field, e.by, e.at.second) for e in events] == [
+        (ChangeKind.WORK_NOTE, "work_notes", "agent-x", 0),
+        (ChangeKind.FIELD, "work_notes", "agent-x", 0),
+        (ChangeKind.FIELD, "u_intent_hash", "agent-x", 1),
     ]
 
 

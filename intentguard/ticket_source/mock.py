@@ -322,8 +322,12 @@ class MockTickets:
         """Always a work note (internal). There is no code path here that writes a customer-visible comment."""
         record = self._rec(ref)
         self._check_text(text)
+        now = self._now()
         self._add_event(record, ChangeKind.WORK_NOTE, "sc_req_item", record.ticket["sys_id"], "work_notes",
-                        self._now(), self.agent_user, text)  # fmt: skip
+                        now, self.agent_user, text)  # fmt: skip
+        # The real instance also writes an audit row for the work_notes field: the same note is two events.
+        self._add_event(record, ChangeKind.FIELD, "sc_req_item", record.ticket["sys_id"], "work_notes",
+                        now, self.agent_user)  # fmt: skip
 
     def set_state(self, ref: TicketRef, state: IGState, *, rejected: bool = False) -> None:
         record = self._rec(ref)
