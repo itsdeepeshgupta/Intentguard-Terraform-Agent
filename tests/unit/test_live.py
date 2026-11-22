@@ -425,7 +425,7 @@ def test_the_dry_run_refuses_too_when_an_approval_record_exists(run, fake, state
     for row in fake.tables["sysapproval_approver"]:
         row["state"] = state
     code, out, err = run("propose", "RITM0010100")
-    assert code == 1 and "already has an approval record" in err and "DRY RUN" not in out and fake.writes == []
+    assert code == 1 and "already has an approval record" in err and "nothing was written" not in out and fake.writes == []
 
 
 def test_propose_refuses_a_second_time_and_the_first_intent_stays(run, fake):
