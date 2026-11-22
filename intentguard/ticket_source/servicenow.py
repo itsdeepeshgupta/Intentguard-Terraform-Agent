@@ -3,9 +3,9 @@
 Session 4b: the READ paths (list_new_tickets, get_ticket, get_changes_since, get_approval).
 Session 4c: the WRITE paths, with the AGENT account only (never the evidence account, never admin):
 set_state (u_ig_state and the mapped RITM state), write_intent_hash (u_intent_hash, display only) and add_work_note
-(an internal work note, never a customer-visible comment). write_proposed_intent is deliberately NOT provided here:
-no write path of this adapter touches u_proposed_intent or a catalog variable. The intent is written, before
-approval, by the guarded live tool (servicenow/live.py propose).
+(an internal work note, never a customer-visible comment), and propose_intent (u_proposed_intent ONLY, refused once
+an approval is decided). write_proposed_intent is deliberately NOT provided here. No write path touches a catalog
+variable, and only propose_intent touches u_proposed_intent.
 
 Accounts (all from .env, see config.Settings):
 - the agent account reads the ticket, its variables, users and approval records;
@@ -44,7 +44,15 @@ from intentguard.ticket_source.base import (
     UserRef,
 )
 from intentguard.ticket_source.base import INTENT_HASH_PATTERN, MAX_FIELD_BYTES
-from intentguard.ticket_source.errors import InvalidTransitionError, TicketNotFoundError, TicketSourceError, TransportError
+from intentguard.intent import Intent
+from intentguard.ticket_source.errors import (
+    ApprovalAlreadyDecidedError,
+    InvalidTransitionError,
+    TicketNotFoundError,
+    TicketSourceError,
+    TransportError,
+)
+from intentguard.ticket_source.intent_text import DECIDED_STATES, OPEN_STATES, intent_text_for
 from intentguard.ticket_source.snow_api import ApiProblem, error_text, q, table_get
 from intentguard.ticket_source.states import IGState, can_transition, parse_ig_state, ritm_state_for
 
@@ -59,10 +67,12 @@ IN_CHUNK = 50  # ids per "IN" clause, to keep URLs short
 TIME_MARGIN = timedelta(days=1)  # server-side filter slack; the exact comparison is local
 MAX_NEW_TICKETS = 1000
 
-# The only record and fields the write paths may ever touch. u_proposed_intent, catalog variables and comments are
-# not in this set, so no code path here can write them.
+# The only record and fields the write paths may ever touch. Catalog variables and comments are in neither set, so no
+# code path here can write them. The agent's own fields and the intent are separate sets: set_state, the hash and the
+# work note can never write the intent, and propose_intent can never write anything else.
 WRITE_TABLE = "sc_req_item"
 AGENT_WRITE_FIELDS = frozenset({"u_ig_state", "state", "u_intent_hash", "work_notes"})
+INTENT_FIELD = frozenset({"u_proposed_intent"})
 
 _SYS_ID = re.compile(r"[0-9a-f]{32}")
 _DELETED_TABLE_SYS_ID = re.compile(r"<table_sys_id>([0-9a-f]{32})</table_sys_id>")  # the only thing read from a payload
@@ -453,9 +463,10 @@ class ServiceNowTickets:
             raise TicketNotFoundError("no such ticket")
         return rows[0]
 
-    def _patch(self, sys_id: str, body: dict) -> None:
-        """The one place a write leaves this class. Agent credentials, one table, a fixed set of fields."""
-        if not body or not set(body) <= AGENT_WRITE_FIELDS:
+    def _patch(self, sys_id: str, body: dict, *, allowed: frozenset = AGENT_WRITE_FIELDS) -> None:
+        """The one place a write leaves this class. Agent credentials, one table, a fixed set of fields: either the
+        agent's own fields (the default) or the intent field alone (propose_intent), never a mix."""
+        if allowed not in (AGENT_WRITE_FIELDS, INTENT_FIELD) or not body or not set(body) <= allowed:
             raise TicketSourceError("refusing to write a field that is not one of the agent's own")
         sys_id = _sys_id(sys_id, "write target")
         if self._write_gate is not None:
@@ -530,9 +541,30 @@ class ServiceNowTickets:
         if after.count(wanted) <= before.count(wanted):
             raise TicketSourceError("read-back mismatch on work_notes: the new note is not in the journal")
 
+    def _refuse_if_decided(self, sys_id: str) -> None:
+        """Approval states come from sysapproval_approver, read as the agent (no audit read, no evidence account).
+        An unrecognised state refuses too: fail closed."""
+        rows = self._rows("sysapproval_approver", "agent", f"sysapproval={sys_id}", "sys_id,state")
+        for row in rows:
+            state = str(row.get("state"))
+            if state in DECIDED_STATES:
+                raise ApprovalAlreadyDecidedError("the ticket already has a decided approval; rewriting the intent would invalidate it")
+            if state not in OPEN_STATES:
+                raise TicketSourceError("an approval record has an unrecognised state")
+
+    def propose_intent(self, ticket: TicketRef | Ticket, intent: Intent) -> None:
+        """Write ONLY u_proposed_intent: the canonical JSON of a validated Intent that names this ticket, as the
+        agent, with read-back. Refused once an approval is approved or rejected (a rewrite would invalidate it)."""
+        ref = self._ref_of(ticket)
+        text = intent_text_for(ref, intent)
+        self._ritm_for_write(ref)
+        self._refuse_if_decided(ref.sys_id)
+        body = {"u_proposed_intent": text}
+        self._patch(ref.sys_id, body, allowed=INTENT_FIELD)
+        self._verify(ref.sys_id, body)
+
     def write_proposed_intent(self, ref: TicketRef, intent_json: str) -> None:
-        raise NotImplementedError(
-            "no write path of this adapter touches u_proposed_intent; the guarded live tool writes it before approval")
+        raise NotImplementedError("use propose_intent: it writes only a validated Intent, and refuses after a decided approval")
 
     # Names used by the task description; the same methods as the protocol's set_state and add_work_note.
     def set_ig_state(self, ticket: TicketRef | Ticket, state: IGState, *, rejected: bool = False) -> None:

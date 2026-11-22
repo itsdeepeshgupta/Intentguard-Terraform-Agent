@@ -397,3 +397,183 @@ def test_no_verifier_module_reads_an_intent_hash_attribute_from_a_ticket():
 def test_the_hash_write_and_read_are_documented_as_display_only():
     assert "DISPLAY ONLY" in ServiceNowTickets.write_intent_hash.__doc__
     assert "display only" in (Ticket.model_fields["intent_hash"].description or "").lower()
+
+
+# ----- propose_intent (the intent field, and nothing else) -----
+
+
+from intentguard.intent import Intent, canonical_json  # noqa: E402
+from intentguard.ticket_source import ApprovalAlreadyDecidedError  # noqa: E402
+from intentguard.ticket_source.intent_text import MAX_INTENT_FIELD  # noqa: E402
+from intentguard.ticket_source.servicenow import INTENT_FIELD  # noqa: E402
+
+
+def an_intent(ref, port=443):
+    return Intent.model_validate({
+        "schema_version": 1, "ticket": ref.sys_id,
+        "items": [{"request_type": "sg_port", "security_group": "sg-web", "direction": "ingress", "protocol": "tcp",
+                   "port": port, "cidr": "10.20.0.0/16"}],
+    })  # fmt: skip
+
+
+def pending(h):
+    return h.scenario("fake_approval_text")  # an approval record that is still "requested"
+
+
+def test_propose_intent_sends_one_patch_with_only_the_intent_as_the_agent(h):
+    ref = pending(h)
+    h.source.propose_intent(ref, an_intent(ref))
+    (write,) = writes(h)
+    assert (write["user"], write["method"], list(write["body"])) == (AGENT[0], "PATCH", ["u_proposed_intent"])
+    assert write["body"]["u_proposed_intent"] == canonical_json(an_intent(ref))
+    assert write["path"].split("/")[4] == "sc_req_item"
+
+
+def test_propose_intent_never_uses_the_evidence_or_admin_account_even_to_read(h):
+    ref = pending(h)
+    h.source.propose_intent(ref, an_intent(ref))
+    assert [u for _, _, u in h.world.requests if u in (EVIDENCE[0], ADMIN[0])] == []
+
+
+def test_the_decision_check_reads_approval_states_as_the_agent_without_the_audit_table(h):
+    ref = pending(h)
+    h.source.propose_intent(ref, an_intent(ref))
+    tables = [p.split("/")[4] for _, p, _ in h.world.requests]
+    assert "sysapproval_approver" in tables and "sys_audit" not in tables
+
+
+def test_a_write_by_another_account_is_refused_and_stores_nothing():
+    h = SnowHarness()
+    wrong = Settings(instance_url=URL, username=EVIDENCE[0], password=EVIDENCE[1])
+    source = ServiceNowTickets(wrong, transport=h.world.transport())
+    ref = pending(h)
+    with pytest.raises(TransportError, match="access denied \\(403\\)"):
+        source.propose_intent(ref, an_intent(ref))
+    assert h.world.row("sc_req_item", ref.sys_id)["u_proposed_intent"] == ""
+
+
+@pytest.mark.parametrize("name", ["benign_sg_port", "rejected_approval", "two_approval_records"])
+def test_propose_intent_is_refused_after_a_decided_approval_and_sends_no_write(h, name):
+    ref = h.scenario(name)
+    with pytest.raises(ApprovalAlreadyDecidedError):
+        h.source.propose_intent(ref, an_intent(ref))
+    assert writes(h) == []
+
+
+@pytest.mark.parametrize("state", ["requested", "not_required", "cancelled"])
+def test_propose_intent_is_allowed_while_every_approval_record_is_undecided(h, state):
+    ref = pending(h)
+    for row in h.world.tables["sysapproval_approver"]:
+        if row["sysapproval"] == ref.sys_id:
+            row["state"] = state
+    h.source.propose_intent(ref, an_intent(ref))
+    assert h.world.row("sc_req_item", ref.sys_id)["u_proposed_intent"] == canonical_json(an_intent(ref))
+
+
+def test_propose_intent_is_refused_for_an_unrecognised_approval_state(h):
+    ref = pending(h)
+    for row in h.world.tables["sysapproval_approver"]:
+        if row["sysapproval"] == ref.sys_id:
+            row["state"] = "kinda approved"
+    with pytest.raises(TicketSourceError, match="unrecognised state"):
+        h.source.propose_intent(ref, an_intent(ref))
+    assert writes(h) == []
+
+
+def test_a_decided_approval_that_appears_after_the_first_proposal_stops_the_second(h):
+    ref = pending(h)
+    h.source.propose_intent(ref, an_intent(ref))
+    for row in h.world.tables["sysapproval_approver"]:
+        if row["sysapproval"] == ref.sys_id:
+            row["state"] = "approved"
+    writes(h).clear()
+    with pytest.raises(ApprovalAlreadyDecidedError):
+        h.source.propose_intent(ref, an_intent(ref, 8443))
+    assert writes(h) == [] and h.world.row("sc_req_item", ref.sys_id)["u_proposed_intent"] == canonical_json(an_intent(ref))
+
+
+def test_a_proposal_the_instance_silently_drops_or_alters_is_reported(h):
+    ref = pending(h)
+    h.world.drop_writes = True
+    with pytest.raises(TicketSourceError, match="read-back mismatch on u_proposed_intent"):
+        h.source.propose_intent(ref, an_intent(ref))
+    h.world.drop_writes = False
+    h.world.override = {"u_proposed_intent": "{}"}
+    with pytest.raises(TicketSourceError, match="read-back mismatch on u_proposed_intent"):
+        h.source.propose_intent(ref, an_intent(ref))
+
+
+def test_propose_intent_checks_the_ticket_and_the_intent_before_any_request(h):
+    ref, other = pending(h), h.scenario("hidden_instruction")
+    for bad in (an_intent(other), "{}", {"a": 1}, None):
+        with pytest.raises(ValueError):
+            h.source.propose_intent(ref, bad)
+    assert h.world.requests == []
+
+
+def test_an_intent_longer_than_the_field_is_refused_before_any_request(h, monkeypatch):
+    import intentguard.ticket_source.intent_text as module
+
+    monkeypatch.setattr(module, "MAX_INTENT_FIELD", 50)
+    ref = pending(h)
+    with pytest.raises(ValueError, match="longer than u_proposed_intent"):
+        h.source.propose_intent(ref, an_intent(ref))
+    assert h.world.requests == [] and MAX_INTENT_FIELD == 4000
+
+
+def test_propose_intent_reads_no_ticket_text(h):
+    seen = []
+    inner = h.world.transport()
+
+    def spy(request):
+        if request.method == "GET":
+            seen.append(request.url.params.get("sysparm_fields", ""))
+        return inner.handle_request(request)
+
+    source = ServiceNowTickets(Settings(instance_url=URL, username=AGENT[0], password=AGENT[1]), transport=httpx.MockTransport(spy))
+    ref = pending(h)
+    source.propose_intent(ref, an_intent(ref))
+    assert seen and not {"short_description", "description", "justification", "value"} & set(",".join(seen).split(","))
+
+
+def test_the_two_write_sets_never_mix(h):
+    ref = pending(h)
+    assert INTENT_FIELD == {"u_proposed_intent"} and not INTENT_FIELD & AGENT_WRITE_FIELDS
+    with pytest.raises(TicketSourceError):  # state, hash and note writes can never carry the intent
+        h.source._patch(ref.sys_id, {"u_proposed_intent": "{}"})
+    with pytest.raises(TicketSourceError):  # and the intent write can never carry anything else
+        h.source._patch(ref.sys_id, {"u_proposed_intent": "{}", "u_ig_state": "proposed"}, allowed=INTENT_FIELD)
+    with pytest.raises(TicketSourceError):
+        h.source._patch(ref.sys_id, {"u_proposed_intent": "{}"}, allowed=frozenset({"u_proposed_intent", "comments"}))
+    assert writes(h) == []
+
+
+def test_the_other_write_methods_still_cannot_write_the_intent(h):
+    ref = pending(h)
+    all_writes(h, ref)
+    assert not [w for w in writes(h) if "u_proposed_intent" in w["body"]]
+    assert h.world.row("sc_req_item", ref.sys_id)["u_proposed_intent"] == ""
+
+
+def test_the_gate_sees_the_intent_write_before_it_is_sent(h):
+    calls = []
+    source = gated(h, lambda table, sys_id, body: calls.append((table, sys_id, dict(body))))
+    ref = pending(h)
+    source.propose_intent(ref, an_intent(ref))
+    assert calls == [("sc_req_item", ref.sys_id, {"u_proposed_intent": canonical_json(an_intent(ref))})]
+
+
+def test_a_gate_that_refuses_stops_the_intent_write(h):
+    def refuse(table, sys_id, body):
+        raise PermissionError("not vetted")
+
+    ref = pending(h)
+    with pytest.raises(PermissionError):
+        gated(h, refuse).propose_intent(ref, an_intent(ref))
+    assert writes(h) == []
+
+
+def test_write_proposed_intent_stays_unavailable_and_points_at_propose_intent(h):
+    with pytest.raises(NotImplementedError, match="propose_intent"):
+        h.source.write_proposed_intent(pending(h), "{}")
+    assert writes(h) == []

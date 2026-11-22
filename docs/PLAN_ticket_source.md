@@ -209,12 +209,21 @@ Not in this schedule: the other four matchers and the full verifier engine (READ
   requester comment still blocks. The live tool passes the adapter a record gate, so the adapter's writes only reach
   tickets the tool vetted as its own, and its transport guard allows exactly those fields. `live.py set-state RITM
   STATE` (dry-run by default, `--apply`, "[IG-TEST]" tickets only) exercises one write. Not yet run live.
-- **Decision recorded for 4c: `write_proposed_intent` is NOT provided by `ServiceNowTickets`** (it raises
-  NotImplementedError). The brief said no write path may touch `u_proposed_intent`, and the Protocol and the
-  contract tests did. The rule won: the intent is written, before approval, only by the guarded live tool
-  (`propose`). The contract tests that need `write_proposed_intent` are marked `needs_intent_write` and run for the
-  Mock only; the hash part of the round-trip tests was split out and runs for both sources. A production agent will
-  need a guarded way to write the intent before approval; that is a design decision still open.
+- **The intent write (after 4c): `propose_intent(ticket, intent)`.** `write_proposed_intent` stays unavailable on
+  `ServiceNowTickets` (it raises NotImplementedError and points at `propose_intent`; the contract tests that need it
+  are marked `needs_intent_write` and run for the Mock only). `propose_intent` is on the Protocol and implemented by
+  both sources. It takes a validated `Intent` (not text), refuses one that names another ticket, writes ONLY
+  `u_proposed_intent` (the canonical JSON) as the agent through the same single write function, and reads the value
+  back. It raises `ApprovalAlreadyDecidedError` when any approval record is approved or rejected, or in a state it
+  does not recognise (fail closed). The states are read from `sysapproval_approver` as the agent, with no audit read
+  and no evidence account. The write function takes one of two disjoint field sets: the agent's own fields
+  (`u_ig_state`, `state`, `u_intent_hash`, `work_notes`) or the intent field alone; a state, hash or note write can
+  never carry the intent, and an intent write never carries anything else. `live.py propose` now uses this method
+  instead of its own write. A rewrite of the intent after approval can only come from outside the adapter; it is
+  listed as blocking by `blocking_events()` (the agent-owned exclusions do not cover `u_proposed_intent`).
+- `live.py note RITM` (dry-run by default, `--apply`, "[IG-TEST]" tickets only): posts one work note as the agent
+  whose text is fixed wording plus a UTC timestamp ("IntentGuard live check 2026-11-22T12:30:07Z"). The text is not
+  an input: there is no command-line option for it and it never comes from a ticket. Not yet run live.
 
 - `flowcheck` (read-only, admin account): diagnoses a flow that finished in about a second without an approval. It
   discovers table and column names first (sys_db_object, sys_dictionary, inheritance), never filters on an
@@ -231,6 +240,8 @@ Write paths (4c), all unverified live:
   Closing an item (3 or 4) may start closure flows and cannot be undone by `set_state`: CLOSED is terminal.
 - W3. `state` is not audited on the PDI, so a state write produces no `sys_audit` event; `u_ig_state` and
   `u_intent_hash` do. Both are covered by the agent-owned exclusions either way.
+- W5. `u_proposed_intent` is 4000 characters on the PDI (checked by `--check`). `propose_intent` refuses a longer
+  canonical intent before sending anything; the read-back would catch a silent truncation as well.
 - W4. The state is read, checked, then written, in separate requests (time of check to time of use). Two writers
   could race; there is one agent today.
 

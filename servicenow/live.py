@@ -24,6 +24,7 @@ import json
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -33,7 +34,15 @@ from pydantic import ValidationError
 from intentguard.config import ConfigError, LiveSettings, load_live_settings
 from intentguard.intent import canonical_json, intent_hash, parse_intent_json, safe_error_summary
 from intentguard.intent.schema import Intent
-from intentguard.ticket_source import ChangeEvent, IGState, InvalidTransitionError, Ticket, TicketRef, TicketSourceError
+from intentguard.ticket_source import (
+    ApprovalAlreadyDecidedError,
+    ChangeEvent,
+    IGState,
+    InvalidTransitionError,
+    Ticket,
+    TicketRef,
+    TicketSourceError,
+)
 from intentguard.ticket_source.servicenow import ServiceNowTickets
 from intentguard.ticket_source.snow_api import ApiProblem, error_text, q, table_get
 from intentguard.ticket_source.states import can_transition, parse_ig_state, ritm_state_for
@@ -181,6 +190,15 @@ class LiveClient:
 
 
 # ----- The tool -----
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def live_check_text(moment: datetime) -> str:
+    """The one work note `note` may post. Fixed wording plus a timestamp: nothing from the command line or a ticket."""
+    return f"IntentGuard live check {moment.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
 
 
 def _truthy(value) -> bool:
@@ -474,11 +492,32 @@ class Live:
         if not self.apply:
             self.say("\nDRY RUN: nothing was written. Add --apply to write u_proposed_intent as the agent account.")
             return
-        self.write("PATCH", "sc_req_item", ref.sys_id, agent, "write u_proposed_intent", {"u_proposed_intent": text})
-        stored = self._read(lambda: self.tickets.get_ticket(ref)).proposed_intent
-        self.say(f"\nwritten as {self.s.agent[0]}; read back identical: {stored == text}")
-        if stored != text:
-            raise LiveError("the stored intent differs from what was written")
+        try:
+            self.tickets.propose_intent(ref, intent)  # agent account, u_proposed_intent only, with read-back
+        except ApprovalAlreadyDecidedError as problem:
+            raise Refused(str(problem)) from None
+        except TicketSourceError as problem:
+            raise LiveError(f"adapter: {problem}") from None
+        self.say(f"\nwritten as {self.s.agent[0]} and read back identical: True")
+
+    # ----- note -----
+
+    def note(self, number: str) -> None:
+        """Post one fixed, IntentGuard-generated work note as the agent. The text is never an input."""
+        row = self.ritm(number, self.s.agent)
+        ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
+        ticket = self._read(lambda: self.tickets.get_ticket(ref))
+        self.vet_ticket(ticket)
+        text = live_check_text(_utcnow())
+        self.say(f"{number}: work note (internal, not a comment) as {self.s.agent[0]}: {text!r}")
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was written. Add --apply to post the note.")
+            return
+        try:
+            self.tickets.add_work_note(ref, text)
+        except TicketSourceError as problem:
+            raise LiveError(f"adapter: {problem}") from None
+        self.say("\nposted and read back from the journal.")
 
     # ----- set-state -----
 
@@ -898,6 +937,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--events-after-approval", action="store_true")
     p = command("flowcheck", "read-only diagnosis of the flow's published version and executions", writes=False)
     p.add_argument("--execution", default=DEFAULT_EXECUTION, metavar="SYS_ID", help="sys_flow_context sys_id to inspect")
+    command("note", "post a fixed IntentGuard work note as the agent (the text is not an input)", number=True)
     p = command("set-state", "write u_ig_state (and the mapped RITM state) as the agent account", number=True)
     p.add_argument("state", choices=[s.value for s in IGState], help="the new IntentGuard state")
     p.add_argument("--rejected", action="store_true", help="with 'closed': the approval was rejected (RITM state Closed Incomplete)")
@@ -932,6 +972,8 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
             live.smoke(args.number, args.events_after_approval)
         elif args.command == "flowcheck":
             live.flowcheck(args.execution)
+        elif args.command == "note":
+            live.note(args.number)
         elif args.command == "set-state":
             live.set_state(args.number, IGState(args.state), args.rejected)
         else:

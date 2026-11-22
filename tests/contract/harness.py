@@ -61,6 +61,10 @@ class Harness(Protocol):
         new_state: ApprovalState | None = None,
     ) -> None: ...
 
+    def inject_field_change(self, ref, *, field_name: str, at: datetime, by: str) -> None:
+        """An audited change to a field of the ticket (for example a rewrite of u_proposed_intent after approval)."""
+        ...
+
     def customer_visible_comments(self, ref: TicketRef) -> list[str]: ...
     def work_notes(self, ref: TicketRef) -> list[str]: ...
     def ritm_state(self, ref: TicketRef) -> int: ...
@@ -111,6 +115,9 @@ class MockHarness:
 
     def inject_approval_change(self, ref, **kw):
         self._mock.inject_approval_change(ref, **kw)
+
+    def inject_field_change(self, ref, **kw):
+        self._mock.inject_field_change(ref, **kw)
 
     def customer_visible_comments(self, ref):
         return self._mock.peek_customer_visible_comments(ref)

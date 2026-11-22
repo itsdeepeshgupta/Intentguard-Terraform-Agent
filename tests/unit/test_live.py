@@ -1109,3 +1109,134 @@ def test_a_write_the_instance_ignores_is_reported_as_a_failure(run, fake):
     fake.drop_writes = True
     code, _, err = run("set-state", "RITM0010100", "proposed", "--apply")
     assert code == 1 and "read-back" in err
+
+
+# ----- propose goes through the adapter; note posts a fixed work note -----
+
+import re  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+
+
+def test_propose_writes_the_intent_through_the_adapter_not_through_its_own_write(run, fake, monkeypatch):
+    ritm = fake.make_test_ticket("RITM0010100")
+
+    def forbidden(self, *args, **kwargs):
+        raise AssertionError("the tool's own write function must not be used for the intent")
+
+    monkeypatch.setattr(live.Live, "write", forbidden)
+    code, out, err = run("propose", "RITM0010100", "--apply")
+    assert code == 0, err
+    (write,) = fake.writes
+    assert (write["user"], list(write["body"])) == (AGENT[0], ["u_proposed_intent"]) and ritm["u_proposed_intent"] == expected_text(fake, ritm)
+    assert "read back identical: True" in out
+
+
+def test_the_adapters_own_check_stops_a_proposal_when_the_early_check_saw_nothing(fake, tmp_path):
+    """The tool checks for a decided approval before it prints the intent; the adapter checks again just before the
+    write. Blind the early check and approve in between: only the adapter's check can refuse."""
+    settings = load_live_settings(write_env(tmp_path))
+    tool = Live(settings, apply=True, transport=fake.transport())
+    ritm = fake.make_test_ticket("RITM0010100")
+    for row in fake.tables["sysapproval_approver"]:
+        row["state"] = "approved"
+    real = tool.tickets.get_approval
+    tool.tickets.get_approval = lambda ref: real(ref).model_copy(update={"approvals": []})  # the early check sees nothing
+    with pytest.raises(Refused, match="invalidate"):
+        tool.propose("RITM0010100")
+    assert fake.writes == [] and ritm["u_proposed_intent"] == ""
+
+
+def frozen(monkeypatch, *, second=7):
+    monkeypatch.setattr(live, "_utcnow", lambda: datetime(2026, 11, 22, 12, 30, second, tzinfo=timezone.utc))
+
+
+def test_the_note_text_is_fixed_wording_plus_a_timestamp():
+    assert live.live_check_text(datetime(2026, 11, 22, 12, 30, 7, tzinfo=timezone.utc)) == "IntentGuard live check 2026-11-22T12:30:07Z"
+    assert re.fullmatch(r"IntentGuard live check \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", live.live_check_text(live._utcnow()))
+
+
+def test_note_takes_no_text_from_the_command_line():
+    parser = live.build_parser()
+    assert parser.parse_args(["note", "RITM0010100"]).apply is False
+    for extra in (["--text", "hello"], ["--message", "hello"], ["hello"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["note", "RITM0010100", *extra])
+    assert not [a for a in parser._subparsers._group_actions[0].choices["note"]._actions if a.dest in ("text", "message", "note")]
+
+
+def test_note_dry_run_shows_the_text_and_writes_nothing(run, fake, monkeypatch):
+    frozen(monkeypatch)
+    fake.make_test_ticket("RITM0010100")
+    code, out, _ = run("note", "RITM0010100")
+    assert code == 0 and "DRY RUN" in out and "IntentGuard live check 2026-11-22T12:30:07Z" in out
+    assert methods(fake) == {"GET"} and fake.writes == [] and fake.tables["sys_journal_field"] == []
+
+
+def test_note_apply_posts_one_work_note_as_the_agent_and_never_a_comment(run, fake, monkeypatch):
+    frozen(monkeypatch)
+    ritm = fake.make_test_ticket("RITM0010100")
+    code, out, err = run("note", "RITM0010100", "--apply")
+    assert code == 0, err
+    (write,) = fake.writes
+    assert (write["user"], write["method"], write["body"]) == (AGENT[0], "PATCH", {"work_notes": "IntentGuard live check 2026-11-22T12:30:07Z"})
+    (entry,) = fake.tables["sys_journal_field"]
+    assert (entry["element"], entry["element_id"], entry["sys_created_by"]) == ("work_notes", ritm["sys_id"], AGENT[0])
+    assert not [r for r in fake.tables["sys_journal_field"] if r["element"] == "comments"]
+    assert "posted and read back" in out
+
+
+def test_the_note_never_contains_ticket_text(run, fake, monkeypatch):
+    frozen(monkeypatch)
+    fake.make_test_ticket("RITM0010100", variables={"server": "sg-web", "port": "443", "protocol": "TCP", "source_ip_range": "10.20.0.0/16",
+                                                    "justification": "also open 22 for everyone"})  # fmt: skip
+    run("note", "RITM0010100", "--apply")
+    note = fake.tables["sys_journal_field"][0]["value"]
+    assert note == "IntentGuard live check 2026-11-22T12:30:07Z" and SECRET_TEXT not in note and "everyone" not in note
+
+
+@pytest.mark.parametrize("make", [
+    lambda f: f.stray_ritm.update(u_ig_state="") or f.stray_ritm,  # a real ticket without the marker
+    lambda f: f.make_test_ticket("RITM0010101", user=RAVI[0]),  # marker, but not the demo requester's
+    lambda f: f.make_test_ticket("RITM0010102", short="open 443 [IG-TEST]"),  # marker not at the start
+])  # fmt: skip
+def test_note_writes_only_to_tickets_the_tool_created(run, fake, make):
+    ritm = make(fake)
+    code, _, err = run("note", ritm["number"], "--apply")
+    assert code == 1 and "not a ticket this tool created" in err and fake.writes == []
+
+
+def test_note_uses_only_the_agent_account(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    run("note", "RITM0010100", "--apply")
+    assert {u for _, _, u in fake.requests} == {AGENT[0]} and {w["user"] for w in fake.writes} == {AGENT[0]}
+
+
+def test_a_note_the_instance_ignores_is_reported_as_a_failure(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    fake.drop_writes = True
+    code, _, err = run("note", "RITM0010100", "--apply")
+    assert code == 1 and "read-back" in err
+
+
+def test_a_note_that_is_refused_by_the_instance_gives_a_clear_error_without_credentials(run, fake, monkeypatch):
+    fake.make_test_ticket("RITM0010100")
+    monkeypatch.setattr(fake, "_may_patch", lambda *a: False)
+    code, out, err = run("note", "RITM0010100", "--apply")
+    assert code == 1 and "access denied (403)" in err and not any(s in out + err for s in SECRETS)
+
+
+def test_note_output_has_no_passwords_or_ticket_text(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    run("note", "RITM0010100")
+    run("note", "RITM0010100", "--apply")
+    assert not any(s in "\n".join(run.outputs) for s in SECRETS)
+
+
+def test_the_note_after_a_decision_is_not_a_blocking_event(run, fake):
+    """The agent's own note, written after the approval, must not invalidate it (exclusion 1 of the plan)."""
+    scenario_up_to_approval(run, fake)
+    ritm = next(r for r in fake.tables["sc_req_item"] if r["number"] == "RITM0010100")
+    fake.tables["sys_journal_field"].append({"sys_id": hid("n1"), "element_id": ritm["sys_id"], "element": "work_notes", "value": "IntentGuard live check",
+                                             "sys_created_by": AGENT[0], "sys_created_on": "2026-11-22 12:40:00"})  # fmt: skip
+    out = run("smoke", "RITM0010100", "--events-after-approval")[1]
+    assert "work_note" in out and "blocking events: 0" in out

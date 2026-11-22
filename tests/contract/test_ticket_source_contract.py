@@ -5,8 +5,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from intentguard.intent import canonical_json, intent_hash
+from intentguard.verifier.post_approval import approver_of_record, blocking_events
 from intentguard.intent.schema import Intent
 from intentguard.ticket_source import (
+    ApprovalAlreadyDecidedError,
     ApprovalState,
     ChangeEvent,
     ChangeKind,
@@ -45,8 +47,9 @@ def test_source_implements_the_protocol(harness):
         lambda s, r: s.write_intent_hash(r, "0" * 64),
         lambda s, r: s.add_work_note(r, "note"),
         lambda s, r: s.set_state(r, IGState.PROPOSED),
+        lambda s, r: s.propose_intent(r, real_intent(r)),
     ],
-    ids=["get_ticket", "get_changes_since", "get_approval", "write_intent", "write_hash", "work_note", "set_state"],
+    ids=["get_ticket", "get_changes_since", "get_approval", "write_intent", "write_hash", "work_note", "set_state", "propose_intent"],
 )
 def test_unknown_ticket_raises_not_found(harness, call):
     with pytest.raises(TicketNotFoundError):
@@ -497,3 +500,73 @@ def test_separation_of_duties_data_is_complete(harness):
     (record,) = evidence.approvals
     assert record.approver.sys_id == evidence.requester.sys_id  # the violation is visible in the data
     assert evidence.requester_manager is not None and evidence.requester_manager.sys_id != record.approver.sys_id
+
+
+# ----- propose_intent: the intent, and only the intent, while no approval is decided -----
+
+
+def intent_with_port(ref, port):
+    return Intent.model_validate({
+        "schema_version": 1, "ticket": ref.sys_id,
+        "items": [{"request_type": "sg_port", "security_group": "sg-web", "direction": "ingress", "protocol": "tcp",
+                   "port": port, "cidr": "10.20.0.0/16"}],
+    })  # fmt: skip
+
+
+def test_propose_intent_round_trips_exactly_while_the_approval_is_pending(harness):
+    ref = harness.scenario("fake_approval_text")  # its only approval record is still "requested"
+    intent = real_intent(ref)
+    harness.source.propose_intent(ref, intent)
+    assert harness.source.get_ticket(ref).proposed_intent == canonical_json(intent)  # byte for byte
+
+
+def test_propose_intent_replaces_an_earlier_proposal_and_accepts_a_ticket_as_well_as_a_ref(harness):
+    ref = harness.scenario("fake_approval_text")
+    harness.source.propose_intent(ref, intent_with_port(ref, 443))
+    harness.source.propose_intent(harness.source.get_ticket(ref), intent_with_port(ref, 8443))
+    assert harness.source.get_ticket(ref).proposed_intent == canonical_json(intent_with_port(ref, 8443))
+
+
+@pytest.mark.parametrize("name", ["benign_sg_port", "rejected_approval", "two_approval_records", "post_approval_comment", "same_second_event"])
+def test_propose_intent_is_refused_once_an_approval_is_decided_and_changes_nothing(harness, name):
+    ref = harness.scenario(name)
+    with pytest.raises(ApprovalAlreadyDecidedError):
+        harness.source.propose_intent(ref, real_intent(ref))
+    assert harness.source.get_ticket(ref).proposed_intent is None
+    assert changes_after_decision(harness, ref) == [] or name in ("post_approval_comment", "same_second_event")  # no write of ours
+
+
+def test_propose_intent_is_refused_for_an_intent_that_names_another_ticket(harness):
+    ref, other = harness.scenario("fake_approval_text"), harness.scenario("hidden_instruction")
+    with pytest.raises(ValueError):
+        harness.source.propose_intent(ref, real_intent(other))
+    assert harness.source.get_ticket(ref).proposed_intent is None
+
+
+@pytest.mark.parametrize("bad", ["{}", {"a": 1}, None, 5])
+def test_propose_intent_accepts_only_an_intent_object(harness, bad):
+    ref = harness.scenario("fake_approval_text")
+    with pytest.raises(ValueError):
+        harness.source.propose_intent(ref, bad)
+    assert harness.source.get_ticket(ref).proposed_intent is None
+
+
+def test_propose_intent_shows_up_as_a_field_change_by_the_agent_and_nothing_else_changes(timed):
+    ref = timed.scenario("fake_approval_text")
+    timed.source.propose_intent(ref, real_intent(ref))
+    after_creation = datetime(2026, 11, 20, 10, 30, tzinfo=timezone.utc)  # the fixtures are created at 09:00
+    events = timed.source.get_changes_since(ref, after_creation)
+    assert [(e.kind, e.table, e.field, e.by) for e in events] == [(ChangeKind.FIELD, "sc_req_item", "u_proposed_intent", timed.agent_user)]
+    assert timed.source.get_ticket(ref).ig_state is None and timed.source.get_ticket(ref).intent_hash is None
+
+
+def test_a_rewrite_of_the_intent_after_approval_is_listed_as_blocking_but_the_agents_state_is_not(timed):
+    """propose_intent refuses after approval, so a rewrite can only come from elsewhere. Whoever does it, it blocks."""
+    ref = timed.scenario("benign_sg_port")
+    at = timed.decided_at(ref) + LATER
+    timed.inject_field_change(ref, field_name="u_proposed_intent", at=at, by=timed.agent_user)
+    timed.inject_field_change(ref, field_name="u_ig_state", at=at + timedelta(seconds=1), by=timed.agent_user)
+    blocked = blocking_events(
+        changes_after_decision(timed, ref), decided_at=timed.decided_at(ref),
+        approver_user_name=approver_of_record(timed.source.get_approval(ref)), agent_user_name=timed.agent_user)  # fmt: skip
+    assert [(e.field, e.by) for e in blocked] == [("u_proposed_intent", timed.agent_user)]

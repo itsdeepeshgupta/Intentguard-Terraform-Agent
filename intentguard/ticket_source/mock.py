@@ -32,7 +32,13 @@ from intentguard.ticket_source.base import (
     UntrustedText,
     UserRef,
 )
-from intentguard.ticket_source.errors import InvalidTransitionError, TicketNotFoundError, TicketSourceError
+from intentguard.ticket_source.errors import (
+    ApprovalAlreadyDecidedError,
+    InvalidTransitionError,
+    TicketNotFoundError,
+    TicketSourceError,
+)
+from intentguard.ticket_source.intent_text import DECIDED_STATES, intent_text_for
 from intentguard.ticket_source.states import IGState, can_transition, parse_ig_state, ritm_state_for
 
 DEFAULT_AGENT_USER = "intentguard.agent"
@@ -293,6 +299,17 @@ class MockTickets:
         self._add_event(record, ChangeKind.FIELD, "sc_req_item", record.ticket["sys_id"], "u_proposed_intent",
                         self._now(), self.agent_user)  # fmt: skip
 
+    def propose_intent(self, ticket, intent) -> None:
+        """Only u_proposed_intent, and not once an approval is decided (the same rule as ServiceNowTickets)."""
+        ref = ticket.ref if isinstance(ticket, Ticket) else ticket
+        text = intent_text_for(ref, intent)
+        record = self._rec(ref)
+        if any(a["state"] in DECIDED_STATES for a in record.approvals):
+            raise ApprovalAlreadyDecidedError("the ticket already has a decided approval")
+        record.proposed_intent = text
+        self._add_event(record, ChangeKind.FIELD, "sc_req_item", record.ticket["sys_id"], "u_proposed_intent",
+                        self._now(), self.agent_user)  # fmt: skip
+
     def write_intent_hash(self, ref: TicketRef, intent_hash: str) -> None:
         record = self._rec(ref)
         if not isinstance(intent_hash, str) or not re.fullmatch(INTENT_HASH_PATTERN, intent_hash):
@@ -398,6 +415,11 @@ class MockTickets:
             approval["decided_by"] = by
             field_name = "state"
         self._add_event(record, ChangeKind.APPROVAL, "sysapproval_approver", approval_sys_id, field_name, at, by)
+
+    def inject_field_change(self, ref: TicketRef, *, field_name: str, at: datetime, by: str, table: str = "sc_req_item") -> None:
+        """An audited field change by someone, e.g. a rewrite of u_proposed_intent after approval."""
+        record = self._rec(ref)
+        self._add_event(record, ChangeKind.FIELD, table, record.ticket["sys_id"], field_name, at, by)
 
     # ----- Raw views for tests (not part of TicketSource) -----
 

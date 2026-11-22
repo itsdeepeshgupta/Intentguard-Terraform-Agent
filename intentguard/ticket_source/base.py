@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Annotated, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Annotated, Protocol, runtime_checkable
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from intentguard.ticket_source.states import IGState
+
+if TYPE_CHECKING:
+    from intentguard.intent import Intent
 
 
 def _require_utc(value: datetime) -> datetime:
@@ -171,6 +174,12 @@ class TicketSource(Protocol):
     def get_approval(self, ref: TicketRef) -> ApprovalEvidence: ...
 
     def write_proposed_intent(self, ref: TicketRef, intent_json: str) -> None: ...
+
+    def propose_intent(self, ticket: "TicketRef | Ticket", intent: "Intent") -> None:
+        """Write ONLY u_proposed_intent (the canonical JSON of a validated Intent that names this ticket), as the
+        agent, with read-back. Raises ApprovalAlreadyDecidedError if an approval record is already approved or
+        rejected: a rewrite after approval would invalidate it."""
+        ...
 
     def write_intent_hash(self, ref: TicketRef, intent_hash: str) -> None: ...
 
