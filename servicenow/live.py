@@ -23,6 +23,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -64,6 +65,8 @@ CONTEXT_FIELDS = ("sys_id", "name", "state", "error_state", "error_message", "er
                   "runtime", "duration", "started", "ended", "sys_created_on")  # fmt: skip
 EXEC_FIELDS = ("sys_id", "order", "name", "label", "state", "status", "error_message", "error", "message", "operation",
                "run_time", "duration", "sys_created_on")  # fmt: skip
+GROUP_POLL_SECONDS = 15  # order-benign waits up to this long for the flow to set the assignment group
+GROUP_POLL_INTERVAL = 3
 WATCHED = ("Wait For Condition", "Ask For Approval")
 TEXT_LIMIT = 300
 _RITM_NUMBER = re.compile(r"RITM\d{7,}")
@@ -413,13 +416,24 @@ class Live:
             self.write("PATCH", "sc_req_item", row["sys_id"], admin, "mark the ticket", {"short_description": BENIGN_SHORT_DESCRIPTION})
         except LiveError as problem:
             raise LiveError(f"ticket {row['number']} WAS CREATED but could not be marked ({problem}); mark or delete it by hand") from None
-        group = self.name_of("sys_user_group", str(row.get("assignment_group", "")), admin)
+        group_id = self._wait_for_group(row["sys_id"], str(row.get("assignment_group", "")), admin)
+        group = self.name_of("sys_user_group", group_id, admin)
         approvals = self.get("sysapproval_approver", admin, f"sysapproval={row['sys_id']}", "sys_id,state,approver")
         self.say(f"\nordered: {row['number']}")
         self.say(f"assignment group: {group}")
         self.say(f"approval records on the ticket: {len(approvals)} (the flow may add them a few seconds later)")
         if group != EXPECTED_GROUP:
             self.say(f"WARNING: expected {EXPECTED_GROUP!r}; the flow may not be linked (run `prepare`)")
+
+    def _wait_for_group(self, ritm_id: str, current: str, admin) -> str:
+        """The flow sets the assignment group a moment after the order: look again, for up to GROUP_POLL_SECONDS."""
+        waited = 0
+        while not current and waited < GROUP_POLL_SECONDS:
+            time.sleep(GROUP_POLL_INTERVAL)
+            waited += GROUP_POLL_INTERVAL
+            rows = self.get("sc_req_item", admin, f"sys_id={ritm_id}", "sys_id,assignment_group", limit=2)
+            current = str(rows[0].get("assignment_group", "")) if rows else ""
+        return current
 
     # ----- propose -----
 
@@ -739,9 +753,13 @@ class Live:
         if not evidence.approvals:
             self.say("  no approval records on the ticket")
         decided_times = []
+        created = {r["sys_id"]: r for r in self.get("sysapproval_approver", self.s.agent, f"sysapproval={ref.sys_id}",
+                                                    "sys_id,sys_created_on,sys_created_by")}  # fmt: skip
         for record in evidence.approvals:
             who = record.approver
-            self.say(f"  {record.sys_id[:8]}...: {record.state.value} by approver {who.user_name}; "
+            made = created.get(record.sys_id, {})
+            self.say(f"  {record.sys_id[:8]}...: created {made.get('sys_created_on') or '(unknown)'} by {made.get('sys_created_by') or '(unknown)'}")
+            self.say(f"    {record.state.value} by approver {who.user_name}; "
                      f"is manager: {bool(manager and who.sys_id == manager.sys_id)}; "
                      f"differs from requester and requested_for: {who.sys_id not in (evidence.requester.sys_id, evidence.requested_for.sys_id)}; "
                      f"decided at {record.decided_at.isoformat() if record.decided_at else '(unknown)'} by {record.decided_by or '(unknown)'}")  # fmt: skip

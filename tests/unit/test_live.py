@@ -858,3 +858,56 @@ def test_flowcheck_never_selects_a_bulky_column_even_when_the_table_has_one(tmp_
 
     assert live.main(["--env-file", write_env(tmp_path), "flowcheck"], transport=httpx.MockTransport(spy)) == 0
     assert seen and not any(f & {"payload", "script", "flow_definition", "source_record", "description"} for f in seen)
+
+
+# ----- order-benign waits for the assignment group; smoke shows who created the approval -----
+
+
+@pytest.fixture(autouse=True)
+def sleeps(monkeypatch):
+    """No test really waits. Each requested sleep is recorded instead."""
+    calls = []
+    monkeypatch.setattr(live.time, "sleep", lambda seconds: calls.append(seconds))
+    return calls
+
+
+def test_order_does_not_wait_when_the_group_is_already_set(run, fake, sleeps):
+    link_flow(fake)
+    code, out, _ = run("order-benign", "--apply")
+    assert code == 0 and "assignment group: Cloud Infra" in out and sleeps == []
+
+
+def test_order_waits_for_a_group_that_appears_late_and_then_shows_no_warning(run, fake, sleeps, monkeypatch):
+    def fill_after_two_waits(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            fake.tables["sc_req_item"][-1]["assignment_group"] = fake.group_id
+
+    monkeypatch.setattr(live.time, "sleep", fill_after_two_waits)
+    code, out, _ = run("order-benign", "--apply")  # the flow is not linked, so the group is empty at first
+    assert code == 0 and len(sleeps) == 2
+    assert "assignment group: Cloud Infra" in out and "WARNING" not in out
+
+
+def test_order_gives_up_after_fifteen_seconds_and_then_warns(run, fake, sleeps):
+    code, out, _ = run("order-benign", "--apply")
+    assert code == 0 and sum(sleeps) == live.GROUP_POLL_SECONDS == 15
+    assert "assignment group: (none)" in out and "WARNING" in out
+
+
+def test_order_dry_run_never_waits(run, fake, sleeps):
+    run("order-benign")
+    assert sleeps == []
+
+
+def test_smoke_prints_when_and_by_whom_each_approval_record_was_created(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    out = run("smoke", "RITM0010100")[1]
+    assert "created 2026-11-22 11:00:00 by system" in out
+    assert out.index("created 2026-11-22 11:00:00") < out.index("requested by approver ravi.shankar")
+
+
+def test_smoke_still_reads_only(run, fake):
+    fake.make_test_ticket("RITM0010100")
+    run("smoke", "RITM0010100", "--events-after-approval")
+    assert methods(fake) == {"GET"} and fake.writes == []

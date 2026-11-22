@@ -77,6 +77,39 @@ Exclusions (decided after Session 3, because IntentGuard's own writes would othe
 
 Limitation: a ServiceNow admin can alter audit data (out of scope, with an approver who knowingly approves).
 
+## 4a. Post-approval bookkeeping (observed)
+
+Evidence from the live PDI, ticket RITM0010009: approved by ravi.sharma at 08:30:59 UTC through the API
+(`servicenow.live approve`), events read 15 s later with `smoke --events-after-approval`. These are all the changes
+after the decision:
+
+| Time (UTC) | Table | Field | By |
+|---|---|---|---|
+| 08:30:59 | sysapproval_approver | approval_source | ravi.sharma |
+| 08:31:00 | sc_req_item | approval | ravi.sharma |
+| 08:31:00 | sc_req_item | approval_history | system |
+| 08:31:00 | sc_req_item | approval_set | system |
+
+Limits of this evidence, stated plainly: it is ONE API-driven approval on ONE PDI. It has not been checked for events
+that arrive late (after the 15 s), for an approval made in the UI (which may write other fields), or for a reject.
+Treat the list below as observed, not as complete.
+
+Decision: the verifier ignores exactly these five (table, field, actor kind) triples, and only for events after the
+decision (the same second counts as after). The actor kind is "approver_of_record" (the approver on the approval
+record, compared exactly) or "system" (exactly that user name). It is data, in
+`intentguard/verifier/post_approval.py` (`POST_APPROVAL_ALLOWLIST`), apart from the agent-owned exclusions
+(`AGENT_OWNED_FIELDS`, section 4):
+
+- (sysapproval_approver, approval_source, approver_of_record)
+- (sc_req_item, approval, approver_of_record)
+- (sc_req_item, approval, system)
+- (sc_req_item, approval_history, system)
+- (sc_req_item, approval_set, system)
+
+Nothing else is ever ignored by this list: not `u_proposed_intent`, not a catalog variable, not a comment, a work note
+or an attachment, and no event of those kinds matches whatever its field is called. A new bookkeeping field seen on
+the instance blocks until a person adds it here.
+
 ## 5. Intent schema
 
 Pydantic v2, `extra="forbid"`, frozen. Envelope: `schema_version`, `ticket`, `items` (1..N, capped).
@@ -185,7 +218,7 @@ Not in this schedule: the other four matchers and the full verifier engine (READ
    whose payload cannot be read is ignored (documented gap).
 5. The decision itself changes the RITM (`approval` field, `approval_history` journal) as user `system` in the same
    second. The adapter reports these as events, as it should. The verifier session must decide how to treat
-   system-written bookkeeping without weakening "any change by anyone". Not yet decided.
+   system-written bookkeeping without weakening "any change by anyone". Decided: see section 4a (allow-list).
 6. `sc_request` audit is not checked by `--check` (only `sc_req_item`, `sc_item_option`, `sysapproval_approver`).
 7. `list_new_tickets` needs the catalog item to route to the group `Cloud Infra`. On the PDI every RITM currently has
    an empty assignment group, so the list is empty until the flow sets it.
