@@ -35,10 +35,10 @@ from intentguard.config import ConfigError, LiveSettings, load_live_settings
 from intentguard.intent import canonical_json, intent_hash, parse_intent_json, safe_error_summary
 from intentguard.intent.schema import Intent
 from intentguard.ticket_source import (
-    ApprovalAlreadyDecidedError,
     ApprovalState,
     ChangeEvent,
     IGState,
+    IntentAlreadyWrittenError,
     InvalidTransitionError,
     Ticket,
     TicketRef,
@@ -471,10 +471,10 @@ class Live:
         ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
         ticket = self._read(lambda: self.tickets.get_ticket(ref))
         self.vet_ticket(ticket)
-        decided = [a for a in self._read(lambda: self.tickets.get_approval(ref)).approvals
-                   if a.state.value in ("approved", "rejected")]  # fmt: skip
-        if decided:
-            raise Refused(f"{number} already has a decided approval; changing the intent now would invalidate it")
+        if (ticket.proposed_intent or "").strip():
+            raise Refused(f"{number} already has a proposed intent: it may be written once, before any approval")
+        if self._read(lambda: self.tickets.get_approval(ref)).approvals:
+            raise Refused(f"{number} already has an approval record: the intent may be written once, before any approval")
         v = ticket.variables
         try:
             intent = Intent.model_validate({
@@ -495,7 +495,7 @@ class Live:
             return
         try:
             self.tickets.propose_intent(ref, intent)  # agent account, u_proposed_intent only, with read-back
-        except ApprovalAlreadyDecidedError as problem:
+        except IntentAlreadyWrittenError as problem:
             raise Refused(str(problem)) from None
         except TicketSourceError as problem:
             raise LiveError(f"adapter: {problem}") from None

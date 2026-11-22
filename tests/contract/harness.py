@@ -29,6 +29,7 @@ SCENARIOS = (
     "approver_not_manager",
     "same_second_event",
     "fake_approval_text",
+    "no_approval_yet",
 )
 
 

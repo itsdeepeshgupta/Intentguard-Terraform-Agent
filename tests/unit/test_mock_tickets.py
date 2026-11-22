@@ -131,7 +131,7 @@ def test_agent_events_use_the_injected_clock_and_agent_name():
     ref = mock.scenario("benign_sg_port")
     mock.add_work_note(ref, "hello")
     mock.write_intent_hash(ref, "c" * 64)
-    events = mock.get_changes_since(ref, datetime(2026, 11, 20, tzinfo=timezone.utc))
+    events = mock.get_changes_since(ref, datetime(2026, 11, 20, 10, 30, tzinfo=timezone.utc))  # after the fixture's intent write
     # one work note is two events, as on the real instance: the journal entry and the audit row of work_notes
     assert [(e.kind, e.field, e.by, e.at.second) for e in events] == [
         (ChangeKind.WORK_NOTE, "work_notes", "agent-x", 0),
@@ -144,7 +144,7 @@ def test_state_event_only_when_the_ritm_state_changes():
     ticks = iter(datetime(2026, 11, 20, 12, 0, s, tzinfo=timezone.utc) for s in range(10))
     mock = MockTickets(FIXTURES_DIR, clock=lambda: next(ticks))
     ref = mock.scenario("benign_sg_port")
-    since = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    since = datetime(2026, 11, 20, 10, 30, tzinfo=timezone.utc)  # after the fixture's own intent write (09:30)
     mock.set_state(ref, IGState.PROPOSED)  # Open (1) -> Work in Progress (2): u_ig_state and state change
     mock.set_state(ref, IGState.APPROVED)  # stays Work in Progress: only u_ig_state changes
     assert [e.field for e in mock.get_changes_since(ref, since)] == ["u_ig_state", "state", "u_ig_state"]

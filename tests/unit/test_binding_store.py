@@ -9,7 +9,7 @@ import pytest
 from intentguard.verifier.approval import Reason, verify_approval
 from intentguard.verifier.bindings import BindingConflict, BindingRefused, BindingStore, BindingStoreTampered
 from tests.unit.test_approval_verdict import (
-    ANITA, BOB, DECIDED, GOOD_HASH, PRIYA, RAVI, TICKET, ApprovalState, comment, evidence, intent_text, record,
+    ANITA, BOB, DECIDED, GOOD_HASH, PRIYA, RAVI, TICKET, ApprovalState, comment, evidence, intent_text, intent_write, record,
 )  # fmt: skip
 
 NOW = datetime(2026, 11, 20, 10, 30, 0, tzinfo=timezone.utc)
@@ -140,6 +140,9 @@ def test_different_tickets_bind_independently(store):
     (dict(intent_text="junk"), {Reason.INTENT_INVALID}),
     (dict(intent_text=intent_text(ticket="d" * 32)), {Reason.INTENT_WRONG_TICKET}),
     (dict(events=(comment("anita"),)), {Reason.POST_APPROVAL_CHANGE}),
+    (dict(history=(intent_write(), intent_write("anita"))), {Reason.INTENT_REWRITTEN}),  # written twice
+    (dict(history=(intent_write("anita"),)), {Reason.INTENT_REWRITTEN}),  # not written by the agent
+    (dict(history=()), {Reason.INTENT_REWRITTEN}),  # an intent with no write behind it
 ])  # fmt: skip
 def test_binding_is_refused_for_each_failing_check_and_stores_nothing(store, change, expected):
     with pytest.raises(BindingRefused) as caught:

@@ -61,6 +61,14 @@
   ],
   "events": [
     {
+      "kind": "field",
+      "table": "sc_req_item",
+      "record_sys_id": "04040404040404040404040404040404",
+      "field": "u_proposed_intent",
+      "at": "2026-11-20T09:30:00+00:00",
+      "by": "intentguard.agent"
+    },
+    {
       "kind": "attachment",
       "table": "sys_attachment",
       "record_sys_id": "att-0001",

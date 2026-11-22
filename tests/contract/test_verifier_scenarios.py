@@ -6,6 +6,7 @@ stood before the approval."""
 import dataclasses
 import itertools
 import json
+import random
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -13,7 +14,7 @@ import pytest
 
 from intentguard.collect import collect_evidence
 from intentguard.intent import Intent, canonical_json
-from intentguard.ticket_source import ApprovalState, ChangeKind
+from intentguard.ticket_source import ApprovalState, ChangeKind, IntentAlreadyWrittenError
 from intentguard.verifier.approval import Reason, verify_approval
 from intentguard.verifier.bindings import BindingConflict, BindingRefused, BindingStore
 from tests.contract.harness import SCENARIOS
@@ -35,6 +36,8 @@ EXPECTED = {
     "requester_is_approver": (R.APPROVER_IS_REQUESTER, R.APPROVER_NOT_MANAGER, R.NO_BINDING),
     "requester_no_manager": (R.APPROVER_NOT_MANAGER, R.NO_BINDING),
     "approver_not_manager": (R.APPROVER_NOT_MANAGER, R.NO_BINDING),
+    # the intent is put on the ticket without any write in its history (see the test below for the real path)
+    "no_approval_yet": (R.NO_APPROVAL, R.INTENT_REWRITTEN, R.NO_BINDING),
 }
 # Reasons are reported in the fixed order of the Reason enum.
 ORDER = {r: i for i, r in enumerate(Reason)}
@@ -142,7 +145,8 @@ def test_an_intent_rewritten_after_binding_gives_hash_mismatch_and_post_approval
     store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
     harness.inject_intent(ref, canonical_json(intent_for(ref, port=22)), at=harness.decided_at(ref) + LATER, by=harness.agent_user)
     got = verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False))
-    assert got.reasons == (R.HASH_MISMATCH, R.POST_APPROVAL_CHANGE) and not got.passed
+    # the earlier two reasons stay; the rewrite is now also a second write of the intent
+    assert got.reasons == (R.INTENT_REWRITTEN, R.HASH_MISMATCH, R.POST_APPROVAL_CHANGE) and not got.passed
 
 
 def test_the_same_intent_rewritten_in_another_format_still_blocks_through_the_audit_event(harness, store):
@@ -151,7 +155,7 @@ def test_the_same_intent_rewritten_in_another_format_still_blocks_through_the_au
     pretty = json.dumps(json.loads(canonical_json(intent_for(ref))), indent=2)
     harness.inject_intent(ref, pretty, at=harness.decided_at(ref) + LATER, by="anita")
     got = verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False))
-    assert got.reasons == (R.POST_APPROVAL_CHANGE,)  # same hash, but the field was written after the approval
+    assert got.reasons == (R.INTENT_REWRITTEN, R.POST_APPROVAL_CHANGE)  # same hash, but written again, after the approval
 
 
 def test_a_rewrite_that_leaves_no_audit_event_is_still_caught_by_the_hash(harness, store):
@@ -215,6 +219,138 @@ def test_the_collector_reads_changes_from_the_earlier_of_the_bound_and_the_curre
 def test_before_any_approval_the_collector_has_nothing_to_compare_changes_against(harness, store):
     ev = evidence_for(harness, store, "fake_approval_text")
     assert ev.binding is None and all(r.state is not ApprovalState.APPROVED for r in ev.approvals)
+
+
+# ----- Session 5b: the intent is written exactly once, by the agent, in the ticket's whole history -----
+
+BEFORE_DECISION = timedelta(minutes=-15)  # between the approval being created (09:00) and decided (10:00)
+
+
+def intent_writes(evidence):
+    return [e for e in evidence.history if e.kind is ChangeKind.FIELD and e.table == "sc_req_item" and e.field == "u_proposed_intent"]
+
+
+def test_every_fixture_with_an_approval_has_exactly_one_agent_write_of_the_intent_in_its_history(harness, store):
+    for name in SCENARIOS:
+        if name == "no_approval_yet":
+            continue
+        writes = intent_writes(evidence_for(harness, store, name))
+        assert [w.by for w in writes] == [harness.agent_user], name
+
+
+def test_the_collector_carries_the_whole_history_from_creation_not_only_the_events_since_the_decision(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    ev = evidence_for(harness, store, "benign_sg_port")
+    assert len(intent_writes(ev)) == 1 and ev.events == ()  # the write is before the decision, so not in the window
+    assert all(e in ev.history for e in ev.events)
+    assert min(e.at for e in ev.history) < harness.decided_at(ref)
+
+
+def test_a_single_agent_write_passes(harness, store):
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).passed
+
+
+@pytest.mark.parametrize("by", ["agent", "anita", "ravi", "system", "someone.else"])
+def test_a_second_write_before_the_decision_gives_intent_rewritten_whoever_makes_it(harness, store, by):
+    ref = harness.scenario("benign_sg_port")
+    writer = harness.agent_user if by == "agent" else by
+    harness.inject_intent(ref, canonical_json(intent_for(ref)), at=harness.decided_at(ref) + BEFORE_DECISION, by=writer)  # same text again
+    got = verify_approval(evidence_for(harness, store, "benign_sg_port"))
+    assert got.reasons == (R.INTENT_REWRITTEN, R.NO_BINDING)  # no timestamps involved: not a post-approval change
+    with pytest.raises(BindingRefused) as caught:
+        store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    assert caught.value.reasons == (R.INTENT_REWRITTEN,) and store.get(ref.sys_id) is None
+
+
+@pytest.mark.parametrize("by", ["agent", "anita", "ravi"])
+def test_a_second_write_after_the_decision_gives_intent_rewritten_and_post_approval_change(harness, store, by):
+    ref = harness.scenario("benign_sg_port")
+    writer = harness.agent_user if by == "agent" else by
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    harness.inject_intent(ref, canonical_json(intent_for(ref)), at=harness.decided_at(ref) + LATER, by=writer)
+    got = verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False))
+    assert got.reasons == (R.INTENT_REWRITTEN, R.POST_APPROVAL_CHANGE)  # the hash is unchanged: only the history shows it
+
+
+def test_a_swap_between_approval_creation_and_decision_is_caught_even_if_the_hash_matches_again(harness, store):
+    """Written by the agent, swapped to another intent, then swapped back before the decision. The approver may have
+    approved the other one. The final text and its hash equal the original, no event falls after the decision, and
+    only the history of writes shows it."""
+    ref = harness.scenario("benign_sg_port")
+    decided = harness.decided_at(ref)
+    original, swapped = canonical_json(intent_for(ref)), canonical_json(intent_for(ref, port=22))
+    harness.inject_intent(ref, swapped, at=decided - timedelta(minutes=15), by="anita")
+    harness.inject_intent(ref, original, at=decided - timedelta(minutes=5), by="anita")  # back to the original
+    ev = evidence_for(harness, store, "benign_sg_port", intent=False)
+    assert ev.intent_text == original and ev.events == () and len(intent_writes(ev)) == 3
+    got = verify_approval(ev)
+    assert got.reasons == (R.INTENT_REWRITTEN, R.NO_BINDING)  # no HASH_MISMATCH, no POST_APPROVAL_CHANGE
+    with pytest.raises(BindingRefused):
+        store.bind(ev, NOW)
+
+
+def test_a_swap_by_the_agent_itself_is_caught_too(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    decided = harness.decided_at(ref)
+    harness.inject_intent(ref, canonical_json(intent_for(ref, port=22)), at=decided - timedelta(minutes=10), by=harness.agent_user)
+    harness.inject_intent(ref, canonical_json(intent_for(ref)), at=decided - timedelta(minutes=5), by=harness.agent_user)
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).reasons == (R.INTENT_REWRITTEN, R.NO_BINDING)
+
+
+def test_the_only_write_by_someone_other_than_the_agent_is_intent_rewritten(harness, store):
+    ref = harness.scenario("no_approval_yet")
+    harness.inject_intent(ref, canonical_json(intent_for(ref)), at=datetime(2026, 11, 20, 9, 20, tzinfo=timezone.utc), by="anita")
+    got = verify_approval(collect_evidence(harness.source, store, ref, agent_user_name=harness.agent_user))
+    assert got.reasons == (R.NO_APPROVAL, R.INTENT_REWRITTEN, R.NO_BINDING)
+
+
+def test_an_intent_present_with_no_write_in_the_history_is_intent_rewritten(harness, store):
+    got = verify_approval(evidence_for(harness, store, "no_approval_yet"))  # the text was put there without any write event
+    assert got.reasons == (R.NO_APPROVAL, R.INTENT_REWRITTEN, R.NO_BINDING)
+
+
+def test_a_ticket_with_no_intent_and_no_write_is_not_intent_rewritten(harness, store):
+    got = verify_approval(evidence_for(harness, store, "no_approval_yet", intent=False))
+    assert got.reasons == (R.NO_APPROVAL, R.NO_INTENT, R.NO_BINDING)
+
+
+def test_the_intent_proposed_through_propose_intent_has_exactly_one_agent_write(harness, store):
+    ref = harness.scenario("no_approval_yet")
+    harness.source.propose_intent(ref, intent_for(ref))
+    ev = collect_evidence(harness.source, store, ref, agent_user_name=harness.agent_user)
+    assert [w.by for w in intent_writes(ev)] == [harness.agent_user]
+    assert verify_approval(ev).reasons == (R.NO_APPROVAL, R.NO_BINDING)  # no INTENT_REWRITTEN
+
+
+def test_propose_intent_twice_leaves_one_write_so_the_ticket_stays_verifiable(harness, store):
+    ref = harness.scenario("no_approval_yet")
+    harness.source.propose_intent(ref, intent_for(ref))
+    with pytest.raises(IntentAlreadyWrittenError):
+        harness.source.propose_intent(ref, intent_for(ref, port=22))
+    ev = collect_evidence(harness.source, store, ref, agent_user_name=harness.agent_user)
+    assert len(intent_writes(ev)) == 1 and R.INTENT_REWRITTEN not in verify_approval(ev).reasons
+
+
+def test_intent_rewritten_is_reported_alongside_the_other_reasons_never_instead_of_them(harness, store):
+    ref = harness.scenario("post_approval_comment")  # already POST_APPROVAL_CHANGE and NO_BINDING
+    harness.inject_intent(ref, canonical_json(intent_for(ref)), at=harness.decided_at(ref) - timedelta(minutes=5), by="anita")
+    got = verify_approval(evidence_for(harness, store, "post_approval_comment"))
+    assert got.reasons == (R.INTENT_REWRITTEN, R.NO_BINDING, R.POST_APPROVAL_CHANGE)
+
+
+@pytest.mark.parametrize("name", [n for n in SCENARIOS if n != "no_approval_yet"])
+def test_shuffling_the_history_never_changes_the_verdict(harness, store, name):
+    ref = harness.scenario(name)
+    harness.inject_intent(ref, canonical_json(intent_for(ref)), at=datetime(2026, 11, 20, 9, 40, tzinfo=timezone.utc), by="anita")
+    ev = evidence_for(harness, store, name)
+    expected = verify_approval(ev)
+    assert R.INTENT_REWRITTEN in expected.reasons
+    rng = random.Random(name)  # the history has a dozen events on the ServiceNow fake: shuffle, do not enumerate
+    for _ in range(25):
+        history = list(ev.history)
+        rng.shuffle(history)
+        assert verify_approval(dataclasses.replace(ev, history=tuple(history))) == expected
 
 
 # ----- A tampered store -----

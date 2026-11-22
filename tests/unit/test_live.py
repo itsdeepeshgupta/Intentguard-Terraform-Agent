@@ -383,14 +383,14 @@ def expected_text(fake, ritm):
 
 
 def test_propose_dry_run_shows_the_intent_and_writes_nothing(run, fake):
-    ritm = fake.make_test_ticket("RITM0010100")
+    ritm = fake.make_test_ticket("RITM0010100", approval=False)
     code, out, _ = run("propose", "RITM0010100")
     assert code == 0 and "DRY RUN" in out and expected_text(fake, ritm) in out
     assert methods(fake) == {"GET"} and ritm["u_proposed_intent"] == ""
 
 
 def test_propose_apply_writes_exactly_the_model_built_intent_as_the_agent(run, fake):
-    ritm = fake.make_test_ticket("RITM0010100")
+    ritm = fake.make_test_ticket("RITM0010100", approval=False)
     code, out, err = run("propose", "RITM0010100", "--apply")
     assert code == 0, err
     assert ritm["u_proposed_intent"] == expected_text(fake, ritm) and "read back identical: True" in out
@@ -409,11 +409,48 @@ def test_propose_refuses_tickets_it_did_not_create(run, fake, make):
     assert code == 1 and "not a ticket this tool created" in err and fake.writes == []
 
 
-def test_propose_refuses_after_a_decided_approval(run, fake):
-    ritm = fake.make_test_ticket("RITM0010100")
-    fake.row("sysapproval_approver", hid(f"apr-RITM0010100-{fake.ids[RAVI[0]]}"))["state"] = "approved"
+@pytest.mark.parametrize("state", ["requested", "approved", "rejected", "cancelled", "not_required"])
+def test_propose_refuses_once_an_approval_record_exists_in_any_state(run, fake, state):
+    ritm = fake.make_test_ticket("RITM0010100")  # the default ticket has an approval record
+    for row in fake.tables["sysapproval_approver"]:
+        row["state"] = state
     code, _, err = run("propose", "RITM0010100", "--apply")
-    assert code == 1 and "invalidate" in err and fake.writes == []
+    assert code == 1 and "approval record" in err and "written once" in err and fake.writes == [] and ritm["u_proposed_intent"] == ""
+
+
+@pytest.mark.parametrize("state", ["requested", "approved", "rejected"])
+def test_the_dry_run_refuses_too_when_an_approval_record_exists(run, fake, state):
+    """Only the tool's own early check can say so in a dry run: nothing is sent to the adapter's write path."""
+    fake.make_test_ticket("RITM0010100")
+    for row in fake.tables["sysapproval_approver"]:
+        row["state"] = state
+    code, out, err = run("propose", "RITM0010100")
+    assert code == 1 and "already has an approval record" in err and "DRY RUN" not in out and fake.writes == []
+
+
+def test_propose_refuses_a_second_time_and_the_first_intent_stays(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100", approval=False)
+    assert run("propose", "RITM0010100", "--apply")[0] == 0
+    first = ritm["u_proposed_intent"]
+    fake.writes.clear()
+    for flag in ([], ["--apply"]):  # the dry run refuses as well
+        code, _, err = run("propose", "RITM0010100", *flag)
+        assert code == 1 and "already has a proposed intent" in err and "written once" in err
+    assert fake.writes == [] and ritm["u_proposed_intent"] == first
+
+
+def test_after_the_flow_has_created_the_approval_a_second_propose_is_refused_for_both_reasons(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100", approval=False, flow=True)
+    assert run("propose", "RITM0010100", "--apply")[0] == 0
+    assert len(fake.tables["sysapproval_approver"]) == 1  # the flow asked the manager after the intent was written
+    code, _, err = run("propose", "RITM0010100", "--apply")
+    assert code == 1 and "already has a proposed intent" in err and len([w for w in fake.writes if "u_proposed_intent" in w["body"]]) == 1
+
+
+def test_a_ticket_with_text_in_the_field_but_no_approval_is_refused(run, fake):
+    ritm = fake.make_test_ticket("RITM0010100", approval=False, intent=True)
+    code, _, err = run("propose", "RITM0010100", "--apply")
+    assert code == 1 and "already has a proposed intent" in err and fake.writes == [] and ritm["u_proposed_intent"] == "{}"
 
 
 @pytest.mark.parametrize("variables,hidden", [
@@ -423,13 +460,13 @@ def test_propose_refuses_after_a_decided_approval(run, fake):
     ({"server": "sg-*", "port": "443", "protocol": "TCP", "source_ip_range": "10.20.0.0/16"}, "sg-*"),
 ])  # fmt: skip
 def test_propose_refuses_variables_that_do_not_form_a_valid_intent_without_echoing_them(run, fake, variables, hidden):
-    fake.make_test_ticket("RITM0010100", variables=variables)
+    fake.make_test_ticket("RITM0010100", approval=False, variables=variables)
     code, out, err = run("propose", "RITM0010100", "--apply")
     assert code == 1 and "valid intent" in err and hidden not in out + err and fake.writes == []
 
 
 def test_propose_refuses_when_a_variable_is_missing(run, fake):
-    fake.make_test_ticket("RITM0010100", variables={"server": "sg-web", "port": "443", "source_ip_range": "10.20.0.0/16"})
+    fake.make_test_ticket("RITM0010100", approval=False, variables={"server": "sg-web", "port": "443", "source_ip_range": "10.20.0.0/16"})
     code, _, err = run("propose", "RITM0010100", "--apply")
     assert code == 1 and "protocol" in err and fake.writes == []
 
@@ -499,7 +536,7 @@ def test_an_approver_who_may_not_patch_gets_a_clear_error(run, fake):
 
 
 def scenario_up_to_approval(run, fake):
-    fake.make_test_ticket("RITM0010100")
+    fake.make_test_ticket("RITM0010100", approval=False, flow=True)  # the flow asks the manager once the intent is written
     assert run("propose", "RITM0010100", "--apply")[0] == 0
     assert run("approve", "RITM0010100", "--apply")[0] == 0
     fake.writes.clear()
@@ -1118,7 +1155,7 @@ from datetime import datetime, timezone  # noqa: E402
 
 
 def test_propose_writes_the_intent_through_the_adapter_not_through_its_own_write(run, fake, monkeypatch):
-    ritm = fake.make_test_ticket("RITM0010100")
+    ritm = fake.make_test_ticket("RITM0010100", approval=False)
 
     def forbidden(self, *args, **kwargs):
         raise AssertionError("the tool's own write function must not be used for the intent")
@@ -1132,18 +1169,28 @@ def test_propose_writes_the_intent_through_the_adapter_not_through_its_own_write
 
 
 def test_the_adapters_own_check_stops_a_proposal_when_the_early_check_saw_nothing(fake, tmp_path):
-    """The tool checks for a decided approval before it prints the intent; the adapter checks again just before the
-    write. Blind the early check and approve in between: only the adapter's check can refuse."""
+    """The tool checks the field and the approval records before it prints the intent; the adapter checks again just
+    before the write. Blind the early check and the adapter alone must refuse."""
     settings = load_live_settings(write_env(tmp_path))
     tool = Live(settings, apply=True, transport=fake.transport())
-    ritm = fake.make_test_ticket("RITM0010100")
-    for row in fake.tables["sysapproval_approver"]:
-        row["state"] = "approved"
+    ritm = fake.make_test_ticket("RITM0010100")  # an approval record exists
     real = tool.tickets.get_approval
     tool.tickets.get_approval = lambda ref: real(ref).model_copy(update={"approvals": []})  # the early check sees nothing
-    with pytest.raises(Refused, match="invalidate"):
+    with pytest.raises(Refused, match="approval record exists"):
         tool.propose("RITM0010100")
     assert fake.writes == [] and ritm["u_proposed_intent"] == ""
+
+
+def test_the_adapters_own_check_stops_a_second_proposal_when_the_early_check_saw_an_empty_field(fake, tmp_path):
+    settings = load_live_settings(write_env(tmp_path))
+    tool = Live(settings, apply=True, transport=fake.transport())
+    ritm = fake.make_test_ticket("RITM0010100", approval=False)
+    real = tool.tickets.get_ticket
+    tool.tickets.get_ticket = lambda ref: real(ref).model_copy(update={"proposed_intent": None})  # the early check sees an empty field
+    ritm["u_proposed_intent"] = "{}"  # but someone wrote it in between
+    with pytest.raises(Refused, match="already written"):
+        tool.propose("RITM0010100")
+    assert fake.writes == [] and ritm["u_proposed_intent"] == "{}"
 
 
 def frozen(monkeypatch, *, second=7):

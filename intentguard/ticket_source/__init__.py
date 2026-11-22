@@ -11,7 +11,7 @@ from intentguard.ticket_source.base import (
     UserRef,
 )
 from intentguard.ticket_source.errors import (
-    ApprovalAlreadyDecidedError,
+    IntentAlreadyWrittenError,
     InvalidTransitionError,
     TicketNotFoundError,
     TicketSourceError,
@@ -26,13 +26,13 @@ from intentguard.ticket_source.states import (
 )
 
 __all__ = [
-    "ApprovalAlreadyDecidedError",
     "ApprovalEvidence",
     "ApprovalRecord",
     "ApprovalState",
     "ChangeEvent",
     "ChangeKind",
     "IGState",
+    "IntentAlreadyWrittenError",
     "InvalidTransitionError",
     "RitmState",
     "Ticket",

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from enum import Enum
 
 from intentguard.intent import intent_hash, parse_intent_json
-from intentguard.ticket_source import ApprovalRecord, ApprovalState, ChangeEvent, TicketRef, UserRef
+from intentguard.ticket_source import ApprovalRecord, ApprovalState, ChangeEvent, ChangeKind, TicketRef, UserRef
 from intentguard.verifier.post_approval import approver_of_records, blocking_events
 
 
@@ -34,6 +34,7 @@ class Reason(str, Enum):
     NO_INTENT = "NO_INTENT"
     INTENT_INVALID = "INTENT_INVALID"  # does not parse through the Intent schema
     INTENT_WRONG_TICKET = "INTENT_WRONG_TICKET"  # a valid intent that names another ticket
+    INTENT_REWRITTEN = "INTENT_REWRITTEN"  # u_proposed_intent was not written exactly once, by the agent, ever
     NO_BINDING = "NO_BINDING"  # nothing was bound at approval time
     HASH_MISMATCH = "HASH_MISMATCH"  # the current intent differs from the bound one
     BINDING_MISMATCH = "BINDING_MISMATCH"  # the bound approver or decision time differ from the current approval
@@ -64,8 +65,9 @@ class ApprovalEvidence:
     """Everything the verdict needs, as plain values. Built by intentguard/collect.py from a TicketSource.
 
     `events` must cover everything from the earliest relevant decision time onwards: the collector reads them
-    since the earlier of the current and the bound decision time. `intent_text` is the stored u_proposed_intent,
-    parsed here, never trusted as given.
+    since the earlier of the current and the bound decision time. `history` is the ticket's FULL change history, from
+    creation (metadata only): the rule that the intent is written exactly once is about the whole history, with no
+    timestamps. `intent_text` is the stored u_proposed_intent, parsed here, never trusted as given.
     """
 
     ticket: TicketRef
@@ -74,13 +76,14 @@ class ApprovalEvidence:
     requested_for_manager: UserRef | None  # None = no manager is set
     approvals: tuple[ApprovalRecord, ...]
     events: tuple[ChangeEvent, ...]
+    history: tuple[ChangeEvent, ...]
     intent_text: str | None
     binding: Binding | None
     agent_user_name: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.approvals, tuple) or not isinstance(self.events, tuple):
-            raise TypeError("approvals and events must be tuples")
+        if not all(isinstance(v, tuple) for v in (self.approvals, self.events, self.history)):
+            raise TypeError("approvals, events and history must be tuples")
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,23 @@ def _intent_checks(evidence: ApprovalEvidence) -> tuple[set[Reason], str | None]
     if intent.ticket != evidence.ticket.sys_id:
         reasons.add(Reason.INTENT_WRONG_TICKET)
     return reasons, intent_hash(intent)
+
+
+def _intent_history_checks(evidence: ApprovalEvidence) -> set[Reason]:
+    """u_proposed_intent must have been written exactly once in the ticket's whole history, by the agent account.
+
+    Any other pattern means the approver may have approved a different intent than the one that stands now, even if
+    the hash happens to match again. No timestamps are involved: the count and the writer are what matter. Zero
+    writes with an intent present is the same failure (the intent came from somewhere that left no write).
+    """
+    writes = [e for e in evidence.history
+              if e.kind is ChangeKind.FIELD and e.table == "sc_req_item" and e.field == "u_proposed_intent"]  # fmt: skip
+    present = bool(evidence.intent_text and evidence.intent_text.strip())
+    if not writes:
+        return {Reason.INTENT_REWRITTEN} if present else set()
+    if len(writes) == 1:
+        return set() if writes[0].by == evidence.agent_user_name else {Reason.INTENT_REWRITTEN}
+    return {Reason.INTENT_REWRITTEN}
 
 
 def _approval_checks(evidence: ApprovalEvidence) -> set[Reason]:
@@ -171,7 +191,8 @@ def reasons_for(evidence: ApprovalEvidence) -> frozenset[Reason]:
     """Every reason that applies. All checks run; none is skipped because another failed."""
     intent_reasons, current_hash = _intent_checks(evidence)
     return frozenset(
-        _approval_checks(evidence) | intent_reasons | _binding_checks(evidence, current_hash) | _post_approval_checks(evidence)
+        _approval_checks(evidence) | intent_reasons | _intent_history_checks(evidence)
+        | _binding_checks(evidence, current_hash) | _post_approval_checks(evidence)
     )
 
 

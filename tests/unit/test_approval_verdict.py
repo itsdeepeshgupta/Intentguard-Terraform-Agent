@@ -53,10 +53,15 @@ def comment(by="anita", at=DECIDED + LATER):
     return event(ChangeKind.COMMENT, "sc_req_item", "comments", by, at)
 
 
+def intent_write(by=AGENT, at=DECIDED - timedelta(minutes=30), table="sc_req_item"):
+    """One write of u_proposed_intent, as it appears in a ticket's history."""
+    return event(ChangeKind.FIELD, table, "u_proposed_intent", by, at)
+
+
 def evidence(**override):
     base = dict(
         ticket=TicketRef(sys_id=TICKET, number="RITM0010009"), requested_for=ANITA, opened_by=ANITA, requested_for_manager=RAVI,
-        approvals=(record(),), events=(), intent_text=intent_text(),
+        approvals=(record(),), events=(), history=(intent_write(),), intent_text=intent_text(),
         binding=Binding(TICKET, GOOD_HASH, "ravi", DECIDED, BOUND), agent_user_name=AGENT,
     )  # fmt: skip
     base.update(override)
@@ -82,7 +87,7 @@ def test_the_reason_codes_are_exactly_these():
     assert {r.value for r in Reason} == {
         "NO_APPROVAL", "MULTIPLE_APPROVALS", "APPROVAL_NOT_APPROVED", "APPROVER_NOT_MANAGER", "APPROVER_IS_REQUESTER",
         "REQUESTER_NOT_REQUESTED_FOR", "DELEGATED", "DECISION_TIME_UNKNOWN", "NO_INTENT", "INTENT_INVALID",
-        "INTENT_WRONG_TICKET", "NO_BINDING", "HASH_MISMATCH", "BINDING_MISMATCH", "POST_APPROVAL_CHANGE",
+        "INTENT_WRONG_TICKET", "INTENT_REWRITTEN", "NO_BINDING", "HASH_MISMATCH", "BINDING_MISMATCH", "POST_APPROVAL_CHANGE",
     }  # fmt: skip
 
 
@@ -110,6 +115,8 @@ def test_evidence_is_frozen_and_wants_tuples():
         evidence(approvals=[record()])
     with pytest.raises(TypeError):
         evidence(events=[comment()])
+    with pytest.raises(TypeError):
+        evidence(history=[intent_write()])
 
 
 # ----- Every reason code, on its own -----
@@ -241,6 +248,115 @@ def test_binding_mismatch(binding):
 
 def test_a_sub_second_difference_in_the_decision_time_is_not_a_mismatch():
     assert reasons(evidence(binding=Binding(TICKET, GOOD_HASH, "ravi", DECIDED + timedelta(milliseconds=900), BOUND))) == set()
+
+
+# ----- INTENT_REWRITTEN: u_proposed_intent written exactly once in the whole history, by the agent -----
+
+
+def history_of(*writes):
+    return dict(history=tuple(writes))
+
+
+def test_one_write_by_the_agent_is_the_only_clean_pattern():
+    assert reasons(evidence(**history_of(intent_write()))) == set()
+
+
+@pytest.mark.parametrize("by", ["anita", "ravi", "priya", "system", "admin", "", "Intentguard.Agent", "intentguard.agent ", "intentguard.agent2"])
+def test_a_single_write_by_anyone_but_the_agent_is_intent_rewritten(by):
+    assert reasons(evidence(**history_of(intent_write(by)))) == {R.INTENT_REWRITTEN}
+
+
+def test_zero_writes_with_an_intent_present_is_intent_rewritten():
+    assert reasons(evidence(**history_of())) == {R.INTENT_REWRITTEN}
+
+
+@pytest.mark.parametrize("text", [None, "", "   "])
+def test_zero_writes_and_no_intent_is_only_no_intent(text):
+    assert reasons(evidence(history=(), intent_text=text)) == {R.NO_INTENT}
+
+
+def test_zero_writes_and_an_invalid_intent_reports_both():
+    assert reasons(evidence(history=(), intent_text="junk")) == {R.INTENT_INVALID, R.INTENT_REWRITTEN}
+
+
+@pytest.mark.parametrize("second", [AGENT, "anita", "ravi", "system", "someone.else"])
+def test_a_second_write_by_anyone_is_intent_rewritten_even_if_the_first_was_the_agents(second):
+    assert reasons(evidence(**history_of(intent_write(), intent_write(second, DECIDED - timedelta(minutes=10))))) == {R.INTENT_REWRITTEN}
+
+
+def test_three_or_more_writes_are_intent_rewritten():
+    many = [intent_write(AGENT, DECIDED - timedelta(minutes=m)) for m in (50, 40, 30, 20)]
+    assert reasons(evidence(history=tuple(many))) == {R.INTENT_REWRITTEN}
+
+
+def test_the_swap_and_swap_back_case_is_caught_although_the_hash_matches_again():
+    """Agent writes A, someone swaps to B and back to A before the decision. The final text equals the bound one, no
+    event is after the decision; only the count of writes shows it."""
+    swaps = (intent_write(AGENT, DECIDED - timedelta(minutes=50)), intent_write("anita", DECIDED - timedelta(minutes=40)),
+             intent_write("anita", DECIDED - timedelta(minutes=30)))  # fmt: skip
+    ev = evidence(history=swaps)  # binding present, its hash equals the current intent's
+    assert ev.binding.bound_hash == GOOD_HASH and R.HASH_MISMATCH not in reasons(ev)
+    assert reasons(ev) == {R.INTENT_REWRITTEN}
+
+
+def test_no_timestamps_are_involved():
+    for moment in (datetime(1999, 1, 1, tzinfo=timezone.utc), DECIDED - timedelta(days=400), DECIDED, DECIDED + timedelta(days=400)):
+        assert reasons(evidence(history=(intent_write(AGENT, moment),))) - {R.POST_APPROVAL_CHANGE} == set()
+        assert reasons(evidence(history=(intent_write(AGENT, moment), intent_write(AGENT, moment)))) - {R.POST_APPROVAL_CHANGE} == {R.INTENT_REWRITTEN}
+
+
+@pytest.mark.parametrize("other", [
+    event(ChangeKind.FIELD, "sc_req_item", "u_intent_hash", AGENT),
+    event(ChangeKind.FIELD, "sc_req_item", "u_ig_state", "anita"),
+    event(ChangeKind.FIELD, "sc_request", "u_proposed_intent", "anita"),  # the same field name on another table
+    event(ChangeKind.FIELD, "sysapproval_approver", "u_proposed_intent", "anita"),
+    event(ChangeKind.COMMENT, "sc_req_item", "u_proposed_intent", "anita"),  # another kind with that field name
+    event(ChangeKind.WORK_NOTE, "sc_req_item", "u_proposed_intent", "anita"),
+    event(ChangeKind.VARIABLE, "sc_item_option", "u_proposed_intent", "anita"),
+    event(ChangeKind.APPROVAL, "sysapproval_approver", "u_proposed_intent", "anita"),
+    event(ChangeKind.ATTACHMENT, "sys_attachment", None, "anita"),
+    event(ChangeKind.FIELD, "sc_req_item", None, "anita"),
+])  # fmt: skip
+def test_only_field_events_on_the_intent_field_of_the_ticket_count_as_writes(other):
+    assert reasons(evidence(history=(intent_write(), other))) - {R.POST_APPROVAL_CHANGE} == set()
+
+
+def test_the_history_is_what_is_counted_not_the_events_window():
+    """A second write only in `events` (the window since the decision) is a post-approval change, not a rewrite
+    count; the collector puts every event of the window into the history as well, so in real evidence both show."""
+    ev = evidence(events=(intent_write("anita", DECIDED + LATER),))
+    assert reasons(ev) == {R.POST_APPROVAL_CHANGE}
+    both = evidence(events=(intent_write("anita", DECIDED + LATER),), history=(intent_write(), intent_write("anita", DECIDED + LATER)))
+    assert reasons(both) == {R.INTENT_REWRITTEN, R.POST_APPROVAL_CHANGE}
+
+
+def test_intent_rewritten_is_reported_alongside_every_other_reason_never_instead():
+    ev = evidence(
+        approvals=(record(PRIYA, ApprovalState.REQUESTED, decided_at=None, decided_by=None),), opened_by=BOB, binding=None,
+        events=(comment("anita"),), history=(intent_write("anita"),),
+    )  # fmt: skip
+    assert reasons(ev) == {R.APPROVAL_NOT_APPROVED, R.APPROVER_NOT_MANAGER, R.REQUESTER_NOT_REQUESTED_FOR, R.INTENT_REWRITTEN, R.NO_BINDING}
+
+
+def test_intent_rewritten_does_not_hide_a_hash_mismatch_nor_the_reverse():
+    ev = evidence(history=(intent_write(), intent_write("anita")), intent_text=intent_text(port=22))
+    assert reasons(ev) == {R.INTENT_REWRITTEN, R.HASH_MISMATCH}
+
+
+def test_a_verdict_for_an_agent_named_differently_uses_that_name():
+    assert reasons(evidence(history=(intent_write("other.agent"),), agent_user_name="other.agent")) == set()
+    assert reasons(evidence(history=(intent_write("other.agent"),), agent_user_name=AGENT)) == {R.INTENT_REWRITTEN}
+
+
+def test_shuffling_the_history_never_changes_the_verdict():
+    writes = (intent_write("anita", DECIDED - timedelta(minutes=40)), intent_write(AGENT, DECIDED - timedelta(minutes=30)),
+              event(ChangeKind.COMMENT, "sc_req_item", "comments", "anita", DECIDED - timedelta(minutes=20)),
+              intent_write("anita", DECIDED - timedelta(minutes=10)))  # fmt: skip
+    ev = evidence(history=writes)
+    expected = verify_approval(ev)
+    assert R.INTENT_REWRITTEN in expected.reasons
+    for permutation in itertools.permutations(writes):
+        assert verify_approval(dataclasses.replace(ev, history=permutation)) == expected
 
 
 # ----- POST_APPROVAL_CHANGE: the rules of post_approval.py, wired in -----
@@ -396,15 +512,19 @@ def test_random_evidence_gives_the_same_verdict_in_any_order(seed):
              (ChangeKind.VARIABLE, "sc_item_option", "port")]  # fmt: skip
     events = tuple(event(*rng.choice(kinds), rng.choice(["anita", "ravi", "system", AGENT, "priya"]),
                          DECIDED + timedelta(seconds=rng.randint(-600, 3600))) for _ in range(rng.randint(0, 8)))  # fmt: skip
-    ev = evidence(approvals=approvals, events=events, requested_for_manager=rng.choice([RAVI, None, PRIYA]),
+    writers = ["anita", "ravi", "system", AGENT]
+    history = tuple(intent_write(rng.choice(writers), DECIDED + timedelta(minutes=rng.randint(-90, 90))) for _ in range(rng.randint(0, 3)))
+    ev = evidence(approvals=approvals, events=events, history=history, requested_for_manager=rng.choice([RAVI, None, PRIYA]),
                   intent_text=rng.choice([intent_text(), None, intent_text(port=22), "junk"]),
                   binding=rng.choice([None, Binding(TICKET, GOOD_HASH, "ravi", DECIDED, BOUND), Binding(TICKET, "0" * 64, "priya", DECIDED, BOUND)]))  # fmt: skip
     expected = verify_approval(ev)
     for _ in range(5):
-        shuffled_events, shuffled_approvals = list(events), list(approvals)
+        shuffled_events, shuffled_approvals, shuffled_history = list(events), list(approvals), list(history)
         rng.shuffle(shuffled_events)
         rng.shuffle(shuffled_approvals)
-        assert verify_approval(dataclasses.replace(ev, events=tuple(shuffled_events), approvals=tuple(shuffled_approvals))) == expected
+        rng.shuffle(shuffled_history)
+        assert verify_approval(dataclasses.replace(ev, events=tuple(shuffled_events), approvals=tuple(shuffled_approvals),
+                                                   history=tuple(shuffled_history))) == expected
 
 
 # ----- The verdict never carries text -----
@@ -423,7 +543,8 @@ def test_a_verdict_holds_only_reason_codes_never_text():
 
 def test_the_evidence_class_has_no_field_that_could_hold_ticket_text():
     names = {f.name for f in dataclasses.fields(ApprovalEvidence)}
-    assert names == {"ticket", "requested_for", "opened_by", "requested_for_manager", "approvals", "events", "intent_text", "binding", "agent_user_name"}
+    assert names == {"ticket", "requested_for", "opened_by", "requested_for_manager", "approvals", "events", "history", "intent_text",
+                     "binding", "agent_user_name"}  # fmt: skip
 
 
 # ----- Purity: no clock, no network, no files -----

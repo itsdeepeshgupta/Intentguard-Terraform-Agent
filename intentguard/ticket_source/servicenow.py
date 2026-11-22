@@ -3,8 +3,8 @@
 Session 4b: the READ paths (list_new_tickets, get_ticket, get_changes_since, get_approval).
 Session 4c: the WRITE paths, with the AGENT account only (never the evidence account, never admin):
 set_state (u_ig_state and the mapped RITM state), write_intent_hash (u_intent_hash, display only) and add_work_note
-(an internal work note, never a customer-visible comment), and propose_intent (u_proposed_intent ONLY, refused once
-an approval is decided). write_proposed_intent is deliberately NOT provided here. No write path touches a catalog
+(an internal work note, never a customer-visible comment), and propose_intent (u_proposed_intent ONLY, written
+exactly once: refused if the field is already non-empty or any approval record exists). write_proposed_intent is deliberately NOT provided here. No write path touches a catalog
 variable, and only propose_intent touches u_proposed_intent.
 
 Accounts (all from .env, see config.Settings):
@@ -46,13 +46,13 @@ from intentguard.ticket_source.base import (
 from intentguard.ticket_source.base import INTENT_HASH_PATTERN, MAX_FIELD_BYTES
 from intentguard.intent import Intent
 from intentguard.ticket_source.errors import (
-    ApprovalAlreadyDecidedError,
+    IntentAlreadyWrittenError,
     InvalidTransitionError,
     TicketNotFoundError,
     TicketSourceError,
     TransportError,
 )
-from intentguard.ticket_source.intent_text import DECIDED_STATES, OPEN_STATES, intent_text_for
+from intentguard.ticket_source.intent_text import intent_text_for
 from intentguard.ticket_source.snow_api import ApiProblem, error_text, q, table_get
 from intentguard.ticket_source.states import IGState, can_transition, parse_ig_state, ritm_state_for
 
@@ -458,7 +458,7 @@ class ServiceNowTickets:
         """The ticket's identity and state, and nothing a person typed: a write path never reads ticket text."""
         if not _SYS_ID.fullmatch(ref.sys_id):
             raise TicketNotFoundError("no such ticket")
-        rows = self._rows(WRITE_TABLE, "agent", f"sys_id={ref.sys_id}", "sys_id,number,u_ig_state,state")
+        rows = self._rows(WRITE_TABLE, "agent", f"sys_id={ref.sys_id}", "sys_id,number,u_ig_state,state,u_proposed_intent")
         if len(rows) != 1 or rows[0].get("number") != ref.number:
             raise TicketNotFoundError("no such ticket")
         return rows[0]
@@ -541,30 +541,28 @@ class ServiceNowTickets:
         if after.count(wanted) <= before.count(wanted):
             raise TicketSourceError("read-back mismatch on work_notes: the new note is not in the journal")
 
-    def _refuse_if_decided(self, sys_id: str) -> None:
-        """Approval states come from sysapproval_approver, read as the agent (no audit read, no evidence account).
-        An unrecognised state refuses too: fail closed."""
-        rows = self._rows("sysapproval_approver", "agent", f"sysapproval={sys_id}", "sys_id,state")
-        for row in rows:
-            state = str(row.get("state"))
-            if state in DECIDED_STATES:
-                raise ApprovalAlreadyDecidedError("the ticket already has a decided approval; rewriting the intent would invalidate it")
-            if state not in OPEN_STATES:
-                raise TicketSourceError("an approval record has an unrecognised state")
+    def _refuse_if_intent_exists(self, row: dict) -> None:
+        """The intent is written exactly once, before any approval. Both facts are read as the agent: the field itself,
+        and the approval records of the ticket (any state: even a pending one means someone may already be reading)."""
+        if str(row.get("u_proposed_intent") or "").strip():
+            raise IntentAlreadyWrittenError("the intent is already written: it may be written once, before any approval")
+        if self._rows("sysapproval_approver", "agent", f"sysapproval={row['sys_id']}", "sys_id"):
+            raise IntentAlreadyWrittenError("an approval record exists: the intent may be written once, before any approval")
 
     def propose_intent(self, ticket: TicketRef | Ticket, intent: Intent) -> None:
         """Write ONLY u_proposed_intent: the canonical JSON of a validated Intent that names this ticket, as the
-        agent, with read-back. Refused once an approval is approved or rejected (a rewrite would invalidate it)."""
+        agent, with read-back. Exactly once: refused if the field is already non-empty or an approval record exists
+        in any state (IntentAlreadyWrittenError)."""
         ref = self._ref_of(ticket)
         text = intent_text_for(ref, intent)
-        self._ritm_for_write(ref)
-        self._refuse_if_decided(ref.sys_id)
+        row = self._ritm_for_write(ref)
+        self._refuse_if_intent_exists(row)
         body = {"u_proposed_intent": text}
         self._patch(ref.sys_id, body, allowed=INTENT_FIELD)
         self._verify(ref.sys_id, body)
 
     def write_proposed_intent(self, ref: TicketRef, intent_json: str) -> None:
-        raise NotImplementedError("use propose_intent: it writes only a validated Intent, and refuses after a decided approval")
+        raise NotImplementedError("use propose_intent: it writes only a validated Intent, exactly once, before any approval")
 
     # Names used by the task description; the same methods as the protocol's set_state and add_work_note.
     def set_ig_state(self, ticket: TicketRef | Ticket, state: IGState, *, rejected: bool = False) -> None:

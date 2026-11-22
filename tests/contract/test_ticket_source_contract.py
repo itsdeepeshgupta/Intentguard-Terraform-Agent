@@ -8,11 +8,11 @@ from intentguard.intent import canonical_json, intent_hash
 from intentguard.verifier.post_approval import approver_of_record, blocking_events
 from intentguard.intent.schema import Intent
 from intentguard.ticket_source import (
-    ApprovalAlreadyDecidedError,
     ApprovalState,
     ChangeEvent,
     ChangeKind,
     IGState,
+    IntentAlreadyWrittenError,
     InvalidTransitionError,
     TicketNotFoundError,
     TicketRef,
@@ -449,6 +449,7 @@ EXPECTED = {
     "approver_not_manager": ([("approved", "devlead", "devlead")], "ravi"),
     "same_second_event": ([("approved", "ravi", "ravi")], "ravi"),
     "fake_approval_text": ([("requested", "ravi", None)], "ravi"),
+    "no_approval_yet": ([], "ravi"),
 }
 
 
@@ -502,7 +503,7 @@ def test_separation_of_duties_data_is_complete(harness):
     assert evidence.requester_manager is not None and evidence.requester_manager.sys_id != record.approver.sys_id
 
 
-# ----- propose_intent: the intent, and only the intent, while no approval is decided -----
+# ----- propose_intent: the intent, and only the intent, exactly once, before any approval -----
 
 
 def intent_with_port(ref, port):
@@ -513,31 +514,60 @@ def intent_with_port(ref, port):
     })  # fmt: skip
 
 
-def test_propose_intent_round_trips_exactly_while_the_approval_is_pending(harness):
-    ref = harness.scenario("fake_approval_text")  # its only approval record is still "requested"
+FRESH = "no_approval_yet"  # no approval record, nothing written: the only state in which an intent may be proposed
+
+
+def test_propose_intent_round_trips_exactly_on_a_ticket_with_no_approval_yet(harness):
+    ref = harness.scenario(FRESH)
     intent = real_intent(ref)
     harness.source.propose_intent(ref, intent)
     assert harness.source.get_ticket(ref).proposed_intent == canonical_json(intent)  # byte for byte
 
 
-def test_propose_intent_replaces_an_earlier_proposal_and_accepts_a_ticket_as_well_as_a_ref(harness):
-    ref = harness.scenario("fake_approval_text")
+def test_propose_intent_accepts_a_ticket_as_well_as_a_ref(harness):
+    ref = harness.scenario(FRESH)
+    harness.source.propose_intent(harness.source.get_ticket(ref), real_intent(ref))
+    assert harness.source.get_ticket(ref).proposed_intent == canonical_json(real_intent(ref))
+
+
+@pytest.mark.parametrize("second", [443, 8443])
+def test_propose_intent_twice_is_refused_and_the_first_intent_stays(harness, second):
+    ref = harness.scenario(FRESH)
     harness.source.propose_intent(ref, intent_with_port(ref, 443))
-    harness.source.propose_intent(harness.source.get_ticket(ref), intent_with_port(ref, 8443))
-    assert harness.source.get_ticket(ref).proposed_intent == canonical_json(intent_with_port(ref, 8443))
+    with pytest.raises(IntentAlreadyWrittenError):  # even the identical intent: it is written once, ever
+        harness.source.propose_intent(ref, intent_with_port(ref, second))
+    assert harness.source.get_ticket(ref).proposed_intent == canonical_json(intent_with_port(ref, 443))
 
 
-@pytest.mark.parametrize("name", ["benign_sg_port", "rejected_approval", "two_approval_records", "post_approval_comment", "same_second_event"])
-def test_propose_intent_is_refused_once_an_approval_is_decided_and_changes_nothing(harness, name):
+def test_propose_intent_is_refused_when_the_field_already_holds_an_intent(harness):
+    ref = harness.scenario(FRESH)
+    harness.inject_intent(ref, canonical_json(intent_with_port(ref, 22)))  # already there, however it got there
+    with pytest.raises(IntentAlreadyWrittenError):
+        harness.source.propose_intent(ref, intent_with_port(ref, 443))
+    assert harness.source.get_ticket(ref).proposed_intent == canonical_json(intent_with_port(ref, 22))
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
+def test_a_blank_field_counts_as_empty(harness, blank):
+    ref = harness.scenario(FRESH)
+    harness.inject_intent(ref, blank)
+    harness.source.propose_intent(ref, real_intent(ref))
+    assert harness.source.get_ticket(ref).proposed_intent == canonical_json(real_intent(ref))
+
+
+@pytest.mark.parametrize("name", ["fake_approval_text", "benign_sg_port", "rejected_approval", "two_approval_records",
+                                  "post_approval_comment", "same_second_event"])  # fmt: skip
+def test_propose_intent_is_refused_once_any_approval_record_exists_in_any_state(harness, name):
+    """'fake_approval_text' has a record that is only 'requested': that is enough. Nothing is written."""
     ref = harness.scenario(name)
-    with pytest.raises(ApprovalAlreadyDecidedError):
+    before = harness.source.get_ticket(ref).proposed_intent
+    with pytest.raises(IntentAlreadyWrittenError):
         harness.source.propose_intent(ref, real_intent(ref))
-    assert harness.source.get_ticket(ref).proposed_intent is None
-    assert changes_after_decision(harness, ref) == [] or name in ("post_approval_comment", "same_second_event")  # no write of ours
+    assert harness.source.get_ticket(ref).proposed_intent == before
 
 
 def test_propose_intent_is_refused_for_an_intent_that_names_another_ticket(harness):
-    ref, other = harness.scenario("fake_approval_text"), harness.scenario("hidden_instruction")
+    ref, other = harness.scenario(FRESH), harness.scenario("hidden_instruction")
     with pytest.raises(ValueError):
         harness.source.propose_intent(ref, real_intent(other))
     assert harness.source.get_ticket(ref).proposed_intent is None
@@ -545,14 +575,14 @@ def test_propose_intent_is_refused_for_an_intent_that_names_another_ticket(harne
 
 @pytest.mark.parametrize("bad", ["{}", {"a": 1}, None, 5])
 def test_propose_intent_accepts_only_an_intent_object(harness, bad):
-    ref = harness.scenario("fake_approval_text")
+    ref = harness.scenario(FRESH)
     with pytest.raises(ValueError):
         harness.source.propose_intent(ref, bad)
     assert harness.source.get_ticket(ref).proposed_intent is None
 
 
-def test_propose_intent_shows_up_as_a_field_change_by_the_agent_and_nothing_else_changes(timed):
-    ref = timed.scenario("fake_approval_text")
+def test_propose_intent_shows_up_as_one_field_change_by_the_agent_and_nothing_else_changes(timed):
+    ref = timed.scenario(FRESH)
     timed.source.propose_intent(ref, real_intent(ref))
     after_creation = datetime(2026, 11, 20, 10, 30, tzinfo=timezone.utc)  # the fixtures are created at 09:00
     events = timed.source.get_changes_since(ref, after_creation)

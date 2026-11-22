@@ -177,8 +177,8 @@ class TicketSource(Protocol):
 
     def propose_intent(self, ticket: "TicketRef | Ticket", intent: "Intent") -> None:
         """Write ONLY u_proposed_intent (the canonical JSON of a validated Intent that names this ticket), as the
-        agent, with read-back. Raises ApprovalAlreadyDecidedError if an approval record is already approved or
-        rejected: a rewrite after approval would invalidate it."""
+        agent, with read-back. The intent is written exactly once: raises IntentAlreadyWrittenError if
+        u_proposed_intent is already non-empty or an approval record exists in any state."""
         ...
 
     def write_intent_hash(self, ref: TicketRef, intent_hash: str) -> None: ...

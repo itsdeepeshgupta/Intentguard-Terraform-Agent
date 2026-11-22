@@ -7,10 +7,6 @@ from intentguard.ticket_source.base import TicketRef
 
 MAX_INTENT_FIELD = 4000  # the length of u_proposed_intent on the instance (checked by bootstrap --check)
 
-# Approval record states that mean "decided". Anything not in the next set either is not recognised (refuse).
-DECIDED_STATES = frozenset({"approved", "rejected"})
-OPEN_STATES = frozenset({"requested", "not_required", "cancelled"})
-
 
 def intent_text_for(ref: TicketRef, intent: Intent) -> str:
     """Validate and serialise. Raises ValueError; messages never echo the intent."""

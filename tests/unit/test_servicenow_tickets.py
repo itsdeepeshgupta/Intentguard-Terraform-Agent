@@ -127,7 +127,7 @@ def test_list_new_tickets_filters_by_catalog_item_group_active_and_state(h):
 def test_list_new_tickets_is_oldest_first_and_limited(h):
     refs = h.source.list_new_tickets(limit=100)
     created = [h.world.row("sc_req_item", r.sys_id)["sys_created_on"] for r in refs]
-    assert created == sorted(created) and len(refs) == 11
+    assert created == sorted(created) and len(refs) == 12
     assert len(h.source.list_new_tickets(limit=3)) == 3
 
 

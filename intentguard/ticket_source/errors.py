@@ -13,9 +13,10 @@ class InvalidTransitionError(TicketSourceError):
     """set_state was asked for a move that states.can_transition does not allow."""
 
 
-class ApprovalAlreadyDecidedError(TicketSourceError):
-    """The intent cannot be (re)written: the ticket already has an approved or rejected approval record, and
-    changing the intent now would invalidate it."""
+class IntentAlreadyWrittenError(TicketSourceError):
+    """propose_intent refuses: u_proposed_intent is already non-empty, or an approval record exists in any state.
+    The intent may be written exactly once, before any approval; any other pattern means the approver may have
+    approved a different intent."""
 
 
 class TransportError(TicketSourceError):

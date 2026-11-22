@@ -21,14 +21,17 @@ def collect_evidence(source: TicketSource, store: BindingStore, ref: TicketRef, 
     if binding is not None:
         times.append(binding.decided_at)
     since = min(times) if times else ticket.created_at
-    events = source.get_changes_since(ref, since)
+    history = tuple(source.get_changes_since(ref, ticket.created_at))  # the whole history, from creation, metadata only
+    cut = since.replace(microsecond=0)  # one-second resolution: the same second as the decision counts as after
+    events = tuple(e for e in history if e.at.replace(microsecond=0) >= cut)
     return ApprovalEvidence(
         ticket=ref,
         requested_for=approval.requested_for,
         opened_by=approval.requester,
         requested_for_manager=approval.requested_for_manager,
         approvals=tuple(approval.approvals),
-        events=tuple(events),
+        events=events,
+        history=history,
         intent_text=ticket.proposed_intent,
         binding=binding,
         agent_user_name=agent_user_name,

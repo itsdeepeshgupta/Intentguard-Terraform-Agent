@@ -33,12 +33,12 @@ from intentguard.ticket_source.base import (
     UserRef,
 )
 from intentguard.ticket_source.errors import (
-    ApprovalAlreadyDecidedError,
+    IntentAlreadyWrittenError,
     InvalidTransitionError,
     TicketNotFoundError,
     TicketSourceError,
 )
-from intentguard.ticket_source.intent_text import DECIDED_STATES, intent_text_for
+from intentguard.ticket_source.intent_text import intent_text_for
 from intentguard.ticket_source.states import IGState, can_transition, parse_ig_state, ritm_state_for
 
 DEFAULT_AGENT_USER = "intentguard.agent"
@@ -300,12 +300,13 @@ class MockTickets:
                         self._now(), self.agent_user)  # fmt: skip
 
     def propose_intent(self, ticket, intent) -> None:
-        """Only u_proposed_intent, and not once an approval is decided (the same rule as ServiceNowTickets)."""
+        """Only u_proposed_intent, and exactly once: refused if it is already non-empty or any approval record exists
+        (the same rule as ServiceNowTickets)."""
         ref = ticket.ref if isinstance(ticket, Ticket) else ticket
         text = intent_text_for(ref, intent)
         record = self._rec(ref)
-        if any(a["state"] in DECIDED_STATES for a in record.approvals):
-            raise ApprovalAlreadyDecidedError("the ticket already has a decided approval")
+        if (record.proposed_intent or "").strip() or record.approvals:
+            raise IntentAlreadyWrittenError("the intent is already written or an approval record exists")
         record.proposed_intent = text
         self._add_event(record, ChangeKind.FIELD, "sc_req_item", record.ticket["sys_id"], "u_proposed_intent",
                         self._now(), self.agent_user)  # fmt: skip

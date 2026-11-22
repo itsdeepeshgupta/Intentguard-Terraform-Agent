@@ -39,6 +39,7 @@ class LiveFake(FakeServiceNow):
         super().__init__()
         self.users.update({ANITA[0]: ANITA[1], RAVI[0]: RAVI[1]})
         self.writes: list[dict] = []  # method, path, user, body
+        self.flow_waiting: set[str] = set()  # tickets whose approval the flow creates once the intent is written
         self.agent_at = AGENT_AT  # tests move this after the approval to model the agent writing late
         self.drop_writes = False  # answer a PATCH with 200 but store nothing (a silently ignored write)
         self.override: dict[str, str] = {}  # values a "business rule" forces after a PATCH
@@ -174,13 +175,16 @@ class LiveFake(FakeServiceNow):
         return row
 
     def make_test_ticket(self, number: str, *, user: str = ANITA[0], short: str = "[IG-TEST] open 443", intent: bool = False,
-                         variables: dict | None = None, approval: bool = True) -> dict:
-        """What `order-benign` would have produced, without going through the tool."""
+                         variables: dict | None = None, approval: bool = True, flow: bool = False) -> dict:
+        """What `order-benign` would have produced, without going through the tool. With `flow=True` the approval
+        record is created by the (modelled) flow only when the agent writes the intent, as on the real instance."""
         ritm = self._ritm(number, self.ids[user], short, group=self.group_id)
         self.add_variable_rows(ritm, variables or {"server": "sg-web", "port": "443", "protocol": "TCP",
                                                    "source_ip_range": "10.20.0.0/16", "justification": f"j {SECRET_TEXT}"})  # fmt: skip
         if approval:
             self.add_approval(ritm, self.ids[RAVI[0]])
+        if flow:
+            self.flow_waiting.add(ritm["sys_id"])
         if intent:
             ritm["u_proposed_intent"] = "{}"
         return ritm
@@ -238,6 +242,10 @@ class LiveFake(FakeServiceNow):
                                                  "user": user, "sys_created_on": at})  # fmt: skip
             row.update(body)
             row.update(self.override)
+            if table == "sc_req_item" and "u_proposed_intent" in body and sys_id in self.flow_waiting:
+                self.flow_waiting.discard(sys_id)  # the flow waited for the intent, then asks the manager
+                created = self.add_approval(row, self.ids[RAVI[0]])
+                created["sys_created_on"] = created["sys_updated_on"] = "2026-11-22 11:30:01"
             row["sys_mod_count"] = str(int(row.get("sys_mod_count", "0")) + 1)
             row["sys_updated_by"] = user
             row["sys_updated_on"] = at

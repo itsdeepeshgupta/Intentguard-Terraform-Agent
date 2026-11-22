@@ -136,8 +136,8 @@ Pure functions over plain evidence; no network, no clock, no file access except 
 fake Table API only; not run against the PDI.
 
 - `verifier/approval.py`: `ApprovalEvidence` (frozen: ticket identity, requested_for, opened_by, the manager of
-  requested_for, the approval records, the change events, the current intent text, the stored binding, the agent's
-  user name), `Verdict` (frozen: `passed` and a tuple of `Reason` codes in a fixed order) and
+  requested_for, the approval records, the change events since the decision, the ticket's FULL change history from
+  creation, the current intent text, the stored binding, the agent's user name), `Verdict` (frozen: `passed` and a tuple of `Reason` codes in a fixed order) and
   `verify_approval(evidence)`. It passes only if no reason applies. Every check runs every time and all reasons are
   collected. Nothing in the evidence is ticket free text, and the verdict holds enum codes only. Note: the verifier's
   `ApprovalEvidence` is a different class from `ticket_source.ApprovalEvidence`, which is the source's own answer and
@@ -148,7 +148,8 @@ fake Table API only; not run against the PDI.
   REQUESTER_NOT_REQUESTED_FOR (v1 blocks delegation: opened_by must be requested_for), DELEGATED (the user who decided
   is not the approver of record, including an unknown decider), DECISION_TIME_UNKNOWN (a decided record without a
   decision time from the audit trail), NO_INTENT, INTENT_INVALID (does not parse through the Intent schema),
-  INTENT_WRONG_TICKET, NO_BINDING, HASH_MISMATCH (the current intent differs from the bound one),
+  INTENT_WRONG_TICKET, INTENT_REWRITTEN (see below), NO_BINDING, HASH_MISMATCH (the current intent differs from the
+  bound one),
   BINDING_MISMATCH (the bound approver or decision time differ from the current approval) and POST_APPROVAL_CHANGE
   (`blocking_events()` of `verifier/post_approval.py` is not empty).
 - `verifier/bindings.py`: `BindingStore`, a SQLite file (`data/bindings.db`, git-ignored), INSERT-ONLY. One row per
@@ -162,9 +163,23 @@ fake Table API only; not run against the PDI.
   with a different hash `BindingConflict`.
 - `collect.py` (outside the verifier package): `collect_evidence(source, store, ref, agent_user_name=...)` builds the
   evidence from a TicketSource. It reads the intent text and the stored binding and never touches the ticket's free
-  text. Changes are read from the earliest known decision, the current or the bound one.
+  text. The whole change history is read once, from creation; the events since the decision (the earliest known one,
+  the current or the bound) are cut out of it.
 - The binding window: binding must happen before anything changes. A comment between the decision and the binding
   makes the binding refuse (POST_APPROVAL_CHANGE), so a ticket is bound by the first verification after approval.
+
+**Session 5b: closing the intent-swap gap (INTENT_REWRITTEN).** The hash and the post-approval events leave a hole: if
+the intent is swapped between the creation of the approval and the decision, and swapped back (or the swap is simply
+what the approver approved), nothing falls after the decision and the hash can match again. Rule: `u_proposed_intent`
+may be written exactly once in the ticket's whole history, by the agent account. Any other pattern means the approver
+may have approved a different intent. `INTENT_REWRITTEN` is reported when the number of FIELD events on
+`sc_req_item.u_proposed_intent` over the whole history is not exactly 1, or the one event is not by the agent. Zero
+events with an intent present gives it too (the intent came from somewhere that left no write); zero events and no
+intent is only NO_INTENT. No timestamps are involved. It is reported alongside the other reasons, never instead of
+them, and `bind` refuses while it applies. `propose_intent` enforces the same rule at write time (above). Every
+fixture with an approval carries exactly one agent write of the intent in its history (09:30, after creation and
+before the decision), and a twelfth fixture, `no_approval_yet`, models a ticket with no approval record and no
+intent. Note: `smoke` still prints only the post-approval blocking events, not the verdict.
 
 Assumptions made in 5a (each is a decision to confirm):
 1. `REQUESTER_NOT_REQUESTED_FOR` was added to the list of codes you gave, because the plan's v1 rule ("block any ticket
@@ -186,9 +201,24 @@ Assumptions made in 5a (each is a decision to confirm):
    post-approval change raises `BindingRefused`, not a silent no-op.
 10. The store is tamper-resistant against code using the database normally and tamper-evident against a schema change;
     someone who can replace the whole file can replace it. It lives outside the ticket system on purpose.
-11. The intent text must be on the ticket before the approval (it is written by `propose_intent`, which refuses once an
-    approval is decided); the fixtures are decided already, so the tests put the intent on the ticket with a hook that
-    models "as it stood before the approval".
+11. The intent text must be on the ticket before the approval (it is written by `propose_intent`, which writes once and
+    refuses once any approval record exists); the fixtures are decided already, so the tests put the intent text on the
+    ticket with a hook that models "as it stood before the approval".
+
+Assumptions made in 5b:
+12. The first write of the intent is not required to be before the approval record's creation by the verdict (no
+    timestamps); the adapter enforces that order at write time, and a ticket whose intent was written by the agent
+    after the approval record exists is not flagged by the verdict. Only the count and the writer are checked.
+13. `propose_intent` does not look at the history: a ticket whose field was written and then cleared can be written
+    once more. The verdict then sees two writes and fails with INTENT_REWRITTEN, so this is safe, not silent.
+14. "Non-empty" means non-blank after trimming. A field holding anything else (valid or not) counts as written.
+15. `IntentAlreadyWrittenError` replaces `ApprovalAlreadyDecidedError`, which is removed (it was only used by the
+    earlier rule).
+16. The history is read from the ticket's creation time. Events that happened before it, or that the instance does not
+    audit, are not seen. u_proposed_intent is audited on the PDI (checked by `--check`); the first real write is the
+    agent's, one event. Whether the instance records an audit row for a value set at insert is not known.
+17. The evidence's `history` is expected to contain everything in `events` (the collector guarantees it); the verdict
+    does not rely on that, and the hand-built unit tests give the two independently.
 
 ## 5. Intent schema
 
@@ -291,18 +321,21 @@ Not in this schedule: the other four matchers and the full verifier engine (READ
   requester comment still blocks. The live tool passes the adapter a record gate, so the adapter's writes only reach
   tickets the tool vetted as its own, and its transport guard allows exactly those fields. `live.py set-state RITM
   STATE` (dry-run by default, `--apply`, "[IG-TEST]" tickets only) exercises one write. Not yet run live.
-- **The intent write (after 4c): `propose_intent(ticket, intent)`.** `write_proposed_intent` stays unavailable on
-  `ServiceNowTickets` (it raises NotImplementedError and points at `propose_intent`; the contract tests that need it
-  are marked `needs_intent_write` and run for the Mock only). `propose_intent` is on the Protocol and implemented by
-  both sources. It takes a validated `Intent` (not text), refuses one that names another ticket, writes ONLY
-  `u_proposed_intent` (the canonical JSON) as the agent through the same single write function, and reads the value
-  back. It raises `ApprovalAlreadyDecidedError` when any approval record is approved or rejected, or in a state it
-  does not recognise (fail closed). The states are read from `sysapproval_approver` as the agent, with no audit read
-  and no evidence account. The write function takes one of two disjoint field sets: the agent's own fields
-  (`u_ig_state`, `state`, `u_intent_hash`, `work_notes`) or the intent field alone; a state, hash or note write can
-  never carry the intent, and an intent write never carries anything else. `live.py propose` now uses this method
-  instead of its own write. A rewrite of the intent after approval can only come from outside the adapter; it is
-  listed as blocking by `blocking_events()` (the agent-owned exclusions do not cover `u_proposed_intent`).
+- **The intent write: `propose_intent(ticket, intent)`, exactly once (Session 5b).** `write_proposed_intent` stays
+  unavailable on `ServiceNowTickets` (it raises NotImplementedError and points at `propose_intent`; the contract tests
+  that need it are marked `needs_intent_write` and run for the Mock only). `propose_intent` is on the Protocol and
+  implemented by both sources. It takes a validated `Intent` (not text), refuses one that names another ticket,
+  writes ONLY `u_proposed_intent` (the canonical JSON) as the agent through the same single write function, and reads
+  the value back. It raises `IntentAlreadyWrittenError` if `u_proposed_intent` is already non-empty (blank counts as
+  empty) OR any approval record exists in ANY state (even a pending one). Both facts are read as the agent from the
+  ticket and from `sysapproval_approver`, with no audit read and no evidence account. The write function takes one of
+  two disjoint field sets: the agent's own fields (`u_ig_state`, `state`, `u_intent_hash`, `work_notes`) or the intent
+  field alone; a state, hash or note write can never carry the intent, and an intent write never carries anything
+  else. `live.py propose` uses this method, checks the same two facts early (so a dry run refuses too) and reports the
+  adapter's refusal as a refusal. This replaces the earlier rule "refused once an approval is decided": the real flow
+  creates the approval record about a second AFTER the intent is written, so a record in any state means the intent
+  was already there to be read. A rewrite of the intent can only come from outside the adapter; the verdict catches it
+  by the history (section 4b, INTENT_REWRITTEN) and `blocking_events()` catches it after approval.
 - `live.py note RITM` (dry-run by default, `--apply`, "[IG-TEST]" tickets only): posts one work note as the agent
   whose text is fixed wording plus a UTC timestamp ("IntentGuard live check 2026-11-22T12:30:07Z"). The text is not
   an input: there is no command-line option for it and it never comes from a ticket. Not yet run live.
