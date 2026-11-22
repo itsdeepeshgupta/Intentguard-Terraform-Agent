@@ -40,8 +40,9 @@ The RITM choice values are checked against the PDI by `bootstrap.py --check`.
 ## 3. Approval and separation of duties
 
 - Exactly one approval record on the RITM, state approved. Zero or more than one: reject.
-- Approver must not be the requester (`opened_by` or `requested_for`) and must be the requester's manager.
-  Resource owner as an alternative approver is **future work** (limitation).
+- v1 blocks any ticket where `opened_by` is not `requested_for` (delegation is **future work**).
+- The approver must be the manager of `requested_for` and must differ from both `requested_for` and
+  `opened_by`. Resource owner as an alternative approver is **future work** (limitation).
 - Decision time comes from the `sys_audit` row for the approval state change, not `sys_updated_on`.
   The user who made the change is also recorded (delegation).
 
@@ -55,8 +56,18 @@ Two layers:
    `sc_item_option` and `sysapproval_approver`, on the RITM and the parent request.
 
 Rule: any comment, attachment or field change by anyone after approval invalidates it, including the approver
-and the manager and including the parent request. Only the agent's own work notes are excluded (by author and
-field). An event in the same second as the decision counts as after.
+and the manager and including the parent request. An event in the same second as the decision counts as after.
+
+Exclusions (decided after Session 3, because IntentGuard's own writes would otherwise invalidate its approvals):
+1. Ignored: the agent's own work notes, and writes to exactly three fields, `u_ig_state`, `state` and
+   `u_intent_hash`, and only when written by the agent account. Never ignored: `u_proposed_intent` and every
+   catalog variable. A rewrite of `u_proposed_intent` after approval invalidates the approval.
+2. The on-ticket `u_intent_hash` is display only and never trusted. The authoritative binding record lives in an
+   IntentGuard-side store (SQLite, git-ignored, not on the ServiceNow ticket): canonical intent, hash, approval
+   sys_id, approver, decision time, and a hash of the catalog-variable snapshot. The verifier recomputes
+   everything from that record. A mismatch with the ticket field blocks.
+3. Limitation: a compromised agent account can write those three fields. The binding store, not the ticket,
+   is what keeps that from mattering for the hash.
 
 `servicenow/bootstrap.py`:
 - Idempotent: ensures what is missing (including the new `u_ig_state` field), never recreates.
@@ -125,6 +136,59 @@ The verifier package must not import `untrusted_text`; a test enforces this.
 - Buffer, documentation, update-set export.
 
 Not in this schedule: the other four matchers and the full verifier engine (README: 3-4 weeks for IntentGuard).
+
+## 8a. Session log
+
+- Session 1-3 done and committed (skeleton, intent schema and hash, MockTickets, fixtures, contract suite).
+- Session 4a: `servicenow/bootstrap.py --check`, read-only. Not started on `ServiceNowTickets` until the check has
+  been run against the PDI and its output reviewed.
+- Session 4a result (first real run on the PDI): 17 passed, 5 failed. Causes: (1) a bug in the check, the HTTP client
+  kept ServiceNow's session cookie, which then wins over the Basic credentials, so the admin calls that followed the
+  agent call ran as the agent (0 users visible). Fixed (cookies are dropped before every request), with a regression
+  test and a fake that reproduces the behaviour. (2) The agent account cannot read `sys_journal_field`,
+  `sys_attachment`, `sys_audit` or `sys_audit_delete` (404). Accepted as design: see the evidence account below.
+  (3) Audit flag on `state`: now a warning only (u_ig_state is the source of truth).
+  After the fixes: 23 passed, 0 failed, 1 warning (state not audited).
+- Evidence account (decided after 4a): `SERVICENOW_EVIDENCE_USERNAME` / `SERVICENOW_EVIDENCE_PASSWORD`, optional,
+  default = the agent account. It reads only the four evidence tables. `--check` probes them as that account.
+- Session 4b: `ServiceNowTickets` READ paths (list_new_tickets, get_ticket, get_changes_since, get_approval), built
+  test-first against an in-memory fake. The write paths raise NotImplementedError until Session 4c. The shared
+  contract suite runs against it through a fake instance filled from the same 11 fixtures; contract tests that
+  need a write path are marked `needs_writes` and skip for that source until 4c.
+- Fixture variable names (`server`, `port`, `protocol`, `source_ip_range`) match the PDI. The PDI also has a
+  multi-line variable `justification`, which the adapter routes to `untrusted_text`.
+
+### Adapter assumptions that only a live run can confirm (open items)
+
+1. Variables are linked to the RITM through `sc_item_option_mtom` (seen on the PDI), not through a field on
+   `sc_item_option`.
+2. The decision time is the latest `sys_audit` row (table `sysapproval_approver`, field `state`) that moved the record
+   into its current state. The PDI has no approval record on a catalog ticket yet, and no `sys_audit` row for
+   `sysapproval_approver`. Until the approval flow is finished, `decided_at` is None. The verifier must treat a
+   decided record without a decision time as invalid.
+3. Approvals are read from records whose `sysapproval` is the RITM. If the flow puts the approval on the parent
+   request (`sc_request`), the adapter sees none and the ticket fails closed.
+4. Deleted attachments: `sys_audit_delete` is matched to a ticket through `<table_sys_id>` inside the stored record.
+   The PDI has no deleted attachment yet, so that shape is unverified. Do one live deletion to confirm. A record
+   whose payload cannot be read is ignored (documented gap).
+5. The decision itself changes the RITM (`approval` field, `approval_history` journal) as user `system` in the same
+   second. The adapter reports these as events, as it should. The verifier session must decide how to treat
+   system-written bookkeeping without weakening "any change by anyone". Not yet decided.
+6. `sc_request` audit is not checked by `--check` (only `sc_req_item`, `sc_item_option`, `sysapproval_approver`).
+7. `list_new_tickets` needs the catalog item to route to the group `Cloud Infra`. On the PDI every RITM currently has
+   an empty assignment group, so the list is empty until the flow sets it.
+8. A ticket with an empty `requested_for`, or a stray `u_ig_state` value (RITM0010003 holds `test`), makes
+   `get_ticket` raise: fail closed. Clean these on the PDI before the live run.
+9. The timestamp filter assumes `sys_created_on>=YYYY-MM-DD HH:MM:SS` is read as UTC. A one-day margin covers a
+   mistake, and the exact comparison is done in code.
+
+## 9a. Limitations (for the dissertation)
+
+- The evidence account has broad rights in the prototype. To be narrowed to a custom read-only role on the four
+  evidence tables.
+- The agent account holds many roles on the PDI (for example `itil`); minimal roles are not yet enforced.
+- A compromised agent account can write `u_ig_state`, `state` and `u_intent_hash` (see section 4).
+- Resource owner as an alternative approver and delegation are future work.
 
 ## 9. Risks
 

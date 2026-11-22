@@ -1,6 +1,7 @@
 import pytest
 
 from tests.contract.harness import MockHarness
+from tests.contract.snow_world import SnowHarness
 
 
 def _servicenow_harness():
@@ -21,6 +22,7 @@ def _servicenow_harness():
 @pytest.fixture(
     params=[
         pytest.param("mock", id="mock"),
+        pytest.param("snow-fake", id="servicenow-fake"),
         pytest.param("servicenow", id="servicenow", marks=pytest.mark.integration),
     ]
 )
@@ -28,4 +30,8 @@ def harness(request):
     """The same contract tests run against every TicketSource implementation."""
     if request.param == "mock":
         return MockHarness()
+    if request.param == "snow-fake":
+        if request.node.get_closest_marker("needs_writes"):
+            pytest.skip("ServiceNowTickets write paths are Session 4c")
+        return SnowHarness()
     return _servicenow_harness()
