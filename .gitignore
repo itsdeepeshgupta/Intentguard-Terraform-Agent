@@ -13,3 +13,9 @@ dist/
 *.tfstate
 *.tfstate.*
 *.tfvars.secret
+
+# IntentGuard binding store and local data (authoritative approval bindings; never commit)
+data/
+*.db
+*.sqlite
+*.sqlite3

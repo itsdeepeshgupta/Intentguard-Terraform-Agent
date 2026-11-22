@@ -21,4 +21,8 @@ include = ["intentguard*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["integration: needs a live ServiceNow PDI and credentials in .env"]
+pythonpath = ["."]
+markers = [
+    "integration: needs a live ServiceNow PDI and credentials in .env",
+    "needs_writes: uses a TicketSource write path (skipped for a source that has none yet)",
+]
