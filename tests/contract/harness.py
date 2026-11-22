@@ -65,6 +65,10 @@ class Harness(Protocol):
         """An audited change to a field of the ticket (for example a rewrite of u_proposed_intent after approval)."""
         ...
 
+    def inject_intent(self, ref, text: str, *, at: datetime | None = None, by: str | None = None) -> None:
+        """Put intent text on the ticket as it stood (or, with `at` and `by`, rewrite it then, with the audit event)."""
+        ...
+
     def customer_visible_comments(self, ref: TicketRef) -> list[str]: ...
     def work_notes(self, ref: TicketRef) -> list[str]: ...
     def ritm_state(self, ref: TicketRef) -> int: ...
@@ -118,6 +122,9 @@ class MockHarness:
 
     def inject_field_change(self, ref, **kw):
         self._mock.inject_field_change(ref, **kw)
+
+    def inject_intent(self, ref, text, **kw):
+        self._mock.inject_intent(ref, text, **kw)
 
     def customer_visible_comments(self, ref):
         return self._mock.peek_customer_visible_comments(ref)

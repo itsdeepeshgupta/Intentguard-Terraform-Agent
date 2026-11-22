@@ -19,12 +19,12 @@ No ticket text is involved: the inputs are ChangeEvent metadata and the approval
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 
-from intentguard.ticket_source import ApprovalEvidence, ApprovalState, ChangeEvent, ChangeKind
+from intentguard.ticket_source import ApprovalEvidence, ApprovalRecord, ApprovalState, ChangeEvent, ChangeKind
 
 SYSTEM_USER = "system"  # compared exactly: no case folding, no trimming
 
@@ -68,12 +68,16 @@ def _second(moment: datetime) -> datetime:
     return moment.astimezone(timezone.utc).replace(microsecond=0)
 
 
-def approver_of_record(evidence: ApprovalEvidence) -> str | None:
+def approver_of_records(approvals: Sequence[ApprovalRecord]) -> str | None:
     """The user name of the approver on the single approved record; None unless there is exactly one record and it
     is approved (anything else is already a failure elsewhere, and then no approver-actor exception applies)."""
-    if len(evidence.approvals) != 1 or evidence.approvals[0].state is not ApprovalState.APPROVED:
+    if len(approvals) != 1 or approvals[0].state is not ApprovalState.APPROVED:
         return None
-    return evidence.approvals[0].approver.user_name
+    return approvals[0].approver.user_name
+
+
+def approver_of_record(evidence: ApprovalEvidence) -> str | None:
+    return approver_of_records(evidence.approvals)
 
 
 def is_after_decision(event: ChangeEvent, decided_at: datetime) -> bool:

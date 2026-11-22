@@ -251,6 +251,11 @@ class SnowHarness:
         self.world.tables["sys_audit"].append(self.world.audit(
             "sysapproval_approver", row["sys_id"], field_name, by, fmt(at), new_state.value if new_state else "x"))  # fmt: skip
 
+    def inject_intent(self, ref, text, *, at=None, by=None):
+        self.world.row("sc_req_item", ref.sys_id)["u_proposed_intent"] = text
+        if at is not None:
+            self.world.tables["sys_audit"].append(self.world.audit("sc_req_item", ref.sys_id, "u_proposed_intent", by or self.agent_user, fmt(at)))
+
     def inject_field_change(self, ref, *, field_name, at, by):
         self.world.tables["sys_audit"].append(self.world.audit("sc_req_item", ref.sys_id, field_name, by, fmt(at)))
 

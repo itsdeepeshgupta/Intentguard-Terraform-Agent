@@ -130,6 +130,66 @@ Nothing else is ever ignored by this list: not `u_proposed_intent`, not a catalo
 or an attachment, and no event of those kinds matches whatever its field is called. A new bookkeeping field seen on
 the instance blocks until a person adds it here.
 
+## 4b. The approval verdict and the binding store (Session 5a)
+
+Pure functions over plain evidence; no network, no clock, no file access except the binding store. Fixtures and the
+fake Table API only; not run against the PDI.
+
+- `verifier/approval.py`: `ApprovalEvidence` (frozen: ticket identity, requested_for, opened_by, the manager of
+  requested_for, the approval records, the change events, the current intent text, the stored binding, the agent's
+  user name), `Verdict` (frozen: `passed` and a tuple of `Reason` codes in a fixed order) and
+  `verify_approval(evidence)`. It passes only if no reason applies. Every check runs every time and all reasons are
+  collected. Nothing in the evidence is ticket free text, and the verdict holds enum codes only. Note: the verifier's
+  `ApprovalEvidence` is a different class from `ticket_source.ApprovalEvidence`, which is the source's own answer and
+  is what `collect_evidence` reads it from.
+- Reason codes: NO_APPROVAL, MULTIPLE_APPROVALS, APPROVAL_NOT_APPROVED (any record that is not approved: requested,
+  rejected, cancelled, not_required or a state this version does not know), APPROVER_NOT_MANAGER (not the manager of
+  requested_for, or no manager is set), APPROVER_IS_REQUESTER (the approver is opened_by or requested_for),
+  REQUESTER_NOT_REQUESTED_FOR (v1 blocks delegation: opened_by must be requested_for), DELEGATED (the user who decided
+  is not the approver of record, including an unknown decider), DECISION_TIME_UNKNOWN (a decided record without a
+  decision time from the audit trail), NO_INTENT, INTENT_INVALID (does not parse through the Intent schema),
+  INTENT_WRONG_TICKET, NO_BINDING, HASH_MISMATCH (the current intent differs from the bound one),
+  BINDING_MISMATCH (the bound approver or decision time differ from the current approval) and POST_APPROVAL_CHANGE
+  (`blocking_events()` of `verifier/post_approval.py` is not empty).
+- `verifier/bindings.py`: `BindingStore`, a SQLite file (`data/bindings.db`, git-ignored), INSERT-ONLY. One row per
+  ticket: ticket sys_id, the hash of the approved intent, the approver's user name, the decision time and the time it
+  was bound (injected, never the wall clock). Triggers in the database abort every UPDATE and DELETE, and a BEFORE
+  INSERT trigger stops a second row for a ticket (INSERT OR REPLACE would delete the old row without firing the
+  DELETE trigger). CHECK constraints keep values well formed. Every operation first checks that the table and the
+  three triggers are exactly what the module created, and refuses to work otherwise (`BindingStoreTampered`).
+  `store.bind(evidence, now)` records a binding only if every check other than NO_BINDING, HASH_MISMATCH and
+  BINDING_MISMATCH passes (otherwise `BindingRefused` with the reasons); binding again with the same hash is a no-op,
+  with a different hash `BindingConflict`.
+- `collect.py` (outside the verifier package): `collect_evidence(source, store, ref, agent_user_name=...)` builds the
+  evidence from a TicketSource. It reads the intent text and the stored binding and never touches the ticket's free
+  text. Changes are read from the earliest known decision, the current or the bound one.
+- The binding window: binding must happen before anything changes. A comment between the decision and the binding
+  makes the binding refuse (POST_APPROVAL_CHANGE), so a ticket is bound by the first verification after approval.
+
+Assumptions made in 5a (each is a decision to confirm):
+1. `REQUESTER_NOT_REQUESTED_FOR` was added to the list of codes you gave, because the plan's v1 rule ("block any ticket
+   where opened_by is not requested_for") had no code.
+2. Per-record checks (manager, requester, decider, state) apply to EVERY approval record, so a second approver cannot
+   hide behind the first. With two records the verdict has MULTIPLE_APPROVALS plus whatever the records violate.
+3. The approver must be the manager of `requested_for`, not of `opened_by`; v1 makes them the same person.
+4. DECISION_TIME_UNKNOWN is only reported for decided records (approved or rejected); a pending record naturally has
+   no decision time. After a rejection, POST_APPROVAL_CHANGE is not evaluated (a rejection is not an approval).
+5. The post-approval window starts at the EARLIEST of the current decision time and the bound one, so re-deciding an
+   approval later cannot move changes out of the window.
+6. BINDING_MISMATCH and the exactly-one-approver checks are evaluated only when there is exactly one record.
+7. HASH_MISMATCH is evaluated only when the current intent parses; otherwise INTENT_INVALID or NO_INTENT already fails.
+8. The binding stores only what you listed (no approval record id and no snapshot of the catalog variables): a
+   change to a variable after approval is caught as POST_APPROVAL_CHANGE (a VARIABLE event), and an edit of the
+   approval record as an APPROVAL event, so a separate variable-snapshot hash is not needed for this verdict. Revisit
+   if audit gaps appear (section 9).
+9. `bind` refuses first and only then looks for an existing binding, so a rebind with the same hash that also has a
+   post-approval change raises `BindingRefused`, not a silent no-op.
+10. The store is tamper-resistant against code using the database normally and tamper-evident against a schema change;
+    someone who can replace the whole file can replace it. It lives outside the ticket system on purpose.
+11. The intent text must be on the ticket before the approval (it is written by `propose_intent`, which refuses once an
+    approval is decided); the fixtures are decided already, so the tests put the intent on the ticket with a hook that
+    models "as it stood before the approval".
+
 ## 5. Intent schema
 
 Pydantic v2, `extra="forbid"`, frozen. Envelope: `schema_version`, `ticket`, `items` (1..N, capped).

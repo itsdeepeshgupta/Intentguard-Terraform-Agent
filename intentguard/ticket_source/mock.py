@@ -420,6 +420,14 @@ class MockTickets:
             field_name = "state"
         self._add_event(record, ChangeKind.APPROVAL, "sysapproval_approver", approval_sys_id, field_name, at, by)
 
+    def inject_intent(self, ref: TicketRef, text: str, *, at: datetime | None = None, by: str | None = None) -> None:
+        """Set the stored intent text as it stood on the fixture (no refusal, no event), or, with `at` and `by`, as a
+        rewrite by someone at that time (the audited field change is recorded too)."""
+        record = self._rec(ref)
+        record.proposed_intent = text
+        if at is not None:
+            self._add_event(record, ChangeKind.FIELD, "sc_req_item", record.ticket["sys_id"], "u_proposed_intent", at, by or self.agent_user)
+
     def inject_field_change(self, ref: TicketRef, *, field_name: str, at: datetime, by: str, table: str = "sc_req_item") -> None:
         """An audited field change by someone, e.g. a rewrite of u_proposed_intent after approval."""
         record = self._rec(ref)

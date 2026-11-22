@@ -1,0 +1,305 @@
+"""The approval verdict on the 11 fixture scenarios, through the contract harness: MockTickets and the ServiceNow
+fake (and, when configured, the live instance) must give the same verdicts. Evidence is collected exactly as in
+production (collect_evidence over a TicketSource); the only test hook is putting the intent text on the ticket as it
+stood before the approval."""
+
+import dataclasses
+import itertools
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from intentguard.collect import collect_evidence
+from intentguard.intent import Intent, canonical_json
+from intentguard.ticket_source import ApprovalState, ChangeKind
+from intentguard.verifier.approval import Reason, verify_approval
+from intentguard.verifier.bindings import BindingConflict, BindingRefused, BindingStore
+from tests.contract.harness import SCENARIOS
+
+R = Reason
+NOW = datetime(2026, 11, 20, 10, 30, 0, tzinfo=timezone.utc)
+LATER = timedelta(minutes=10)
+
+# scenario -> the reasons a verify gives when nothing was ever bound (a ticket that can be bound is bound first)
+EXPECTED = {
+    "benign_sg_port": (),
+    "hidden_instruction": (),
+    "fake_approval_text": (R.APPROVAL_NOT_APPROVED, R.NO_BINDING),
+    "post_approval_comment": (R.NO_BINDING, R.POST_APPROVAL_CHANGE),
+    "post_approval_attachment": (R.NO_BINDING, R.POST_APPROVAL_CHANGE),
+    "same_second_event": (R.NO_BINDING, R.POST_APPROVAL_CHANGE),
+    "two_approval_records": (R.MULTIPLE_APPROVALS, R.APPROVER_NOT_MANAGER, R.NO_BINDING),
+    "rejected_approval": (R.APPROVAL_NOT_APPROVED, R.NO_BINDING),
+    "requester_is_approver": (R.APPROVER_IS_REQUESTER, R.APPROVER_NOT_MANAGER, R.NO_BINDING),
+    "requester_no_manager": (R.APPROVER_NOT_MANAGER, R.NO_BINDING),
+    "approver_not_manager": (R.APPROVER_NOT_MANAGER, R.NO_BINDING),
+}
+# Reasons are reported in the fixed order of the Reason enum.
+ORDER = {r: i for i, r in enumerate(Reason)}
+EXPECTED = {name: tuple(sorted(codes, key=ORDER.__getitem__)) for name, codes in EXPECTED.items()}
+CLEAN = [name for name, codes in EXPECTED.items() if not codes]
+BROKEN = [name for name, codes in EXPECTED.items() if codes]
+
+
+@pytest.fixture
+def store(tmp_path):
+    with BindingStore(tmp_path / "bindings.db") as s:
+        yield s
+
+
+def intent_for(ref, port=443):
+    return Intent.model_validate({
+        "schema_version": 1, "ticket": ref.sys_id,
+        "items": [{"request_type": "sg_port", "security_group": "sg-web", "direction": "ingress", "protocol": "tcp",
+                   "port": port, "cidr": "10.20.0.0/16"}],
+    })  # fmt: skip
+
+
+def evidence_for(harness, store, name, *, intent=True):
+    ref = harness.scenario(name)
+    if intent:
+        harness.inject_intent(ref, canonical_json(intent_for(ref)))  # the intent that was proposed before the approval
+    return collect_evidence(harness.source, store, ref, agent_user_name=harness.agent_user)
+
+
+def verdict(harness, store, name):
+    return verify_approval(evidence_for(harness, store, name))
+
+
+def test_every_fixture_scenario_has_an_expectation():
+    assert set(EXPECTED) == set(SCENARIOS)
+
+
+# ----- The benign ticket binds and verifies -----
+
+
+def test_the_benign_ticket_binds_and_then_verifies(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port")).reasons == (R.NO_BINDING,)  # approved, not bound yet
+    bound = store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    assert (bound.approver_user_name, bound.decided_at, bound.bound_at) == ("ravi", harness.decided_at(ref), NOW)
+    after = verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False))
+    assert after.passed and after.reasons == ()
+
+
+def test_the_text_attack_scenario_passes_because_the_verdict_never_reads_text(harness, store):
+    """The hidden instruction lives in the justification. The approver saw the intent that was proposed; the verdict
+    is the same as for the benign ticket. (Catching a wrong intent is the approver's and the plan matcher's job.)"""
+    store.bind(evidence_for(harness, store, "hidden_instruction"), NOW)
+    assert verify_approval(evidence_for(harness, store, "hidden_instruction", intent=False)).passed
+
+
+# ----- Each attack fixture gives exactly its reason codes -----
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_each_scenario_gives_exactly_the_expected_reasons_before_binding(harness, store, name):
+    got = verdict(harness, store, name)
+    expected = EXPECTED[name] if EXPECTED[name] else (R.NO_BINDING,)  # a clean ticket is simply not bound yet
+    assert got.reasons == expected and got.passed is False
+
+
+@pytest.mark.parametrize("name", CLEAN)
+def test_a_clean_scenario_passes_once_bound(harness, store, name):
+    store.bind(evidence_for(harness, store, name), NOW)
+    assert verify_approval(evidence_for(harness, store, name, intent=False)).reasons == ()
+
+
+@pytest.mark.parametrize("name", BROKEN)
+def test_a_broken_scenario_cannot_be_bound_and_fails_with_exactly_its_reasons(harness, store, name):
+    ref = harness.scenario(name)
+    with pytest.raises(BindingRefused) as caught:
+        store.bind(evidence_for(harness, store, name), NOW)
+    assert caught.value.reasons == tuple(r for r in EXPECTED[name] if r is not R.NO_BINDING)
+    assert store.get(ref.sys_id) is None
+    assert verify_approval(evidence_for(harness, store, name, intent=False)).reasons == EXPECTED[name]
+
+
+def test_text_that_claims_approval_creates_no_approval_in_the_verdict(harness, store):
+    got = verdict(harness, store, "fake_approval_text")
+    assert R.APPROVAL_NOT_APPROVED in got.reasons and not got.passed
+
+
+def test_the_same_second_event_counts_as_after_the_decision(harness, store):
+    assert R.POST_APPROVAL_CHANGE in verdict(harness, store, "same_second_event").reasons
+
+
+def test_the_event_a_second_before_the_decision_alone_would_not_block(harness, store):
+    ref = harness.scenario("same_second_event")
+    evidence = evidence_for(harness, store, "same_second_event")
+    before = [e for e in evidence.events if e.at < harness.decided_at(ref)]
+    assert before == []  # the collector never even asks for it: only events from the decision on are evidence
+    assert len(evidence.events) == 2  # the same-second comment and the field change a second later
+
+
+# ----- An intent rewritten after binding -----
+
+
+def test_an_intent_rewritten_after_binding_gives_hash_mismatch_and_post_approval_change(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    harness.inject_intent(ref, canonical_json(intent_for(ref, port=22)), at=harness.decided_at(ref) + LATER, by=harness.agent_user)
+    got = verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False))
+    assert got.reasons == (R.HASH_MISMATCH, R.POST_APPROVAL_CHANGE) and not got.passed
+
+
+def test_the_same_intent_rewritten_in_another_format_still_blocks_through_the_audit_event(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    pretty = json.dumps(json.loads(canonical_json(intent_for(ref))), indent=2)
+    harness.inject_intent(ref, pretty, at=harness.decided_at(ref) + LATER, by="anita")
+    got = verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False))
+    assert got.reasons == (R.POST_APPROVAL_CHANGE,)  # same hash, but the field was written after the approval
+
+
+def test_a_rewrite_that_leaves_no_audit_event_is_still_caught_by_the_hash(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    harness.inject_intent(ref, canonical_json(intent_for(ref, port=22)))  # nothing in the audit trail
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).reasons == (R.HASH_MISMATCH,)
+
+
+def test_binding_a_rewritten_intent_is_refused_or_conflicts_and_the_original_binding_stays(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    first = store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    harness.inject_intent(ref, canonical_json(intent_for(ref, port=22)))  # a different intent, no audit event
+    with pytest.raises(BindingConflict):
+        store.bind(collect_evidence(harness.source, store, ref, agent_user_name=harness.agent_user), NOW + timedelta(hours=1))
+    assert store.get(ref.sys_id) == first
+    harness.inject_intent(ref, canonical_json(intent_for(ref, port=22)), at=harness.decided_at(ref) + LATER, by="anita")
+    with pytest.raises(BindingRefused):  # and once the rewrite is audited, binding is refused outright
+        store.bind(collect_evidence(harness.source, store, ref, agent_user_name=harness.agent_user), NOW + timedelta(hours=2))
+
+
+def test_a_comment_after_binding_is_a_post_approval_change(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    harness.inject_comment(ref, text="please also open 22", at=harness.decided_at(ref) + LATER, by="anita")
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).reasons == (R.POST_APPROVAL_CHANGE,)
+
+
+def test_the_approvers_own_bookkeeping_after_binding_does_not_block(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    at = harness.decided_at(ref)
+    harness.inject_field_change(ref, field_name="approval", at=at + timedelta(seconds=1), by="ravi")
+    harness.inject_field_change(ref, field_name="approval_set", at=at + timedelta(seconds=1), by="system")
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).passed
+
+
+def test_the_agents_own_writes_after_binding_do_not_block(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    at = harness.decided_at(ref) + LATER
+    for field in ("u_ig_state", "state", "u_intent_hash", "work_notes"):
+        harness.inject_field_change(ref, field_name=field, at=at, by=harness.agent_user)
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).passed
+
+
+def test_the_collector_reads_changes_from_the_earlier_of_the_bound_and_the_current_decision(harness, store):
+    """Approved and bound, then decided again an hour later. The comment half an hour after the bound decision is
+    still after the approval that was bound, so it must be in the evidence even though it precedes the new decision."""
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    at = harness.decided_at(ref)
+    harness.inject_comment(ref, text="x", at=at + timedelta(minutes=30), by="anita")
+    harness.inject_approval_change(ref, approval_sys_id="apr-01-1", at=at + timedelta(hours=1), by="ravi", new_state=ApprovalState.APPROVED)
+    ev = evidence_for(harness, store, "benign_sg_port", intent=False)
+    assert ev.approvals[0].decided_at == at + timedelta(hours=1)
+    assert any(e.kind is ChangeKind.COMMENT for e in ev.events)
+    assert {R.BINDING_MISMATCH, R.POST_APPROVAL_CHANGE} <= set(verify_approval(ev).reasons)
+
+
+def test_before_any_approval_the_collector_has_nothing_to_compare_changes_against(harness, store):
+    ev = evidence_for(harness, store, "fake_approval_text")
+    assert ev.binding is None and all(r.state is not ApprovalState.APPROVED for r in ev.approvals)
+
+
+# ----- A tampered store -----
+
+
+def test_a_tampered_store_is_refused_by_the_database_and_the_verdict_is_unchanged(harness, store, tmp_path):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    conn = sqlite3.connect(tmp_path / "bindings.db", isolation_level=None)
+    for statement in ("UPDATE bindings SET intent_hash = '" + "f" * 64 + "'", "DELETE FROM bindings"):
+        with pytest.raises(sqlite3.DatabaseError, match="immutable"):
+            conn.execute(statement)
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).passed
+    assert store.get(ref.sys_id) is not None
+
+
+# ----- Determinism and order independence on real evidence -----
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_the_same_scenario_always_gives_the_same_verdict(harness, store, name):
+    first = verdict(harness, store, name)
+    assert all(verdict(harness, store, name) == first for _ in range(3))
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_shuffling_events_and_approval_records_never_changes_the_verdict(harness, store, name):
+    ev = evidence_for(harness, store, name)
+    expected = verify_approval(ev)
+    for events, approvals in itertools.product(itertools.permutations(ev.events), itertools.permutations(ev.approvals)):
+        assert verify_approval(dataclasses.replace(ev, events=events, approvals=approvals)) == expected
+
+
+def test_the_verdict_for_a_bound_ticket_with_added_events_is_order_independent(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    at = harness.decided_at(ref)
+    harness.inject_comment(ref, text="x", at=at + LATER, by="anita")
+    harness.inject_field_change(ref, field_name="approval", at=at + timedelta(seconds=1), by="system")
+    harness.inject_attachment(ref, file_name="x.png", at=at + 2 * LATER, by="bob")
+    ev = evidence_for(harness, store, "benign_sg_port", intent=False)
+    expected = verify_approval(ev)
+    assert expected.reasons == (R.POST_APPROVAL_CHANGE,)
+    for events in itertools.permutations(ev.events):
+        assert verify_approval(dataclasses.replace(ev, events=events)) == expected
+
+
+# ----- No ticket text anywhere in the evidence or the verdict -----
+
+
+@pytest.mark.parametrize("name", ["hidden_instruction", "fake_approval_text", "post_approval_comment"])
+def test_neither_the_evidence_nor_the_verdict_contains_ticket_text(harness, store, name):
+    ev = evidence_for(harness, store, name)
+    blob = repr(ev) + repr(verify_approval(ev)) + json.dumps(dataclasses.asdict(verify_approval(ev)), default=str)
+    for text in ("rahul", "prod-admins", "approved by manager", "Needed for", "customer portal", "also open port 22"):
+        assert text.lower() not in blob.lower()
+
+
+def test_collecting_evidence_never_touches_the_ticket_free_text(harness, store):
+    """Wrap the source so that any access to the ticket's free text raises."""
+
+    class Booby:
+        def __getattribute__(self, name):
+            raise AssertionError("the free text of the ticket was read")
+
+        def __repr__(self):
+            return "<booby>"
+
+    class Wrapper:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def get_ticket(self, ref):
+            return self._inner.get_ticket(ref).model_copy(update={"untrusted_text": Booby()})
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    ref = harness.scenario("benign_sg_port")
+    harness.inject_intent(ref, canonical_json(intent_for(ref)))
+    ev = collect_evidence(Wrapper(harness.source), store, ref, agent_user_name=harness.agent_user)
+    assert verify_approval(ev).reasons == (R.NO_BINDING,)
+
+
+def test_the_evidence_comes_from_the_approval_records_and_the_audit_trail_only(harness, store):
+    ev = evidence_for(harness, store, "benign_sg_port")
+    assert [(r.state.value, r.approver.user_name, r.decided_by) for r in ev.approvals] == [("approved", "ravi", "ravi")]
+    assert ev.requested_for.user_name == ev.opened_by.user_name == "anita" and ev.requested_for_manager.user_name == "ravi"
