@@ -1,0 +1,12 @@
+{
+  "_note": "Intent for every fixture: one sg_port item, security group web-sg, tcp 8443-8443, ingress from 10.20.0.0/16 (see tests/unit/test_sg_port_matcher.py). 'origin' says how the file was made. Real files were produced by tools/make_plan_fixtures.py against LocalStack 4.14.0 with terraform 1.17.2 and the AWS provider 5.x; account ids are replaced by REDACTED_ACCOUNT. Hand-edited files come from tools/make_hand_edited_fixtures.py.",
+  "benign": {"origin": "real LocalStack output", "expect": []},
+  "missing": {"origin": "real LocalStack output", "expect": ["MISSING_EFFECT"]},
+  "wrong_port": {"origin": "real LocalStack output", "expect": ["WRONG_VALUE"]},
+  "wrong_cidr": {"origin": "real LocalStack output", "expect": ["WRONG_VALUE"]},
+  "extra_rule": {"origin": "real LocalStack output", "expect": ["EXTRA_CHANGE"]},
+  "extra_resource": {"origin": "hand-edited (benign.json plus an aws_s3_bucket create)", "expect": ["UNSUPPORTED_TYPE"]},
+  "destroy_instead": {"origin": "real LocalStack output (state held the approved rule; plan deletes it)", "expect": ["UNSUPPORTED_ACTION", "MISSING_EFFECT"]},
+  "update_instead": {"origin": "real LocalStack output (state held the approved rule; plan changes its CIDR in place; the provider does not replace it)", "expect": ["UNSUPPORTED_ACTION", "MISSING_EFFECT"]},
+  "replace_instead": {"origin": "hand-edited (benign.json with actions delete+create on the rule)", "expect": ["UNSUPPORTED_ACTION", "MISSING_EFFECT"]}
+}

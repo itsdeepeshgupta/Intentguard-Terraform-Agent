@@ -1,0 +1,756 @@
+{
+  "applyable": true,
+  "checks": [
+    {
+      "address": {
+        "kind": "var",
+        "name": "target",
+        "to_display": "var.target"
+      },
+      "instances": [
+        {
+          "address": {
+            "to_display": "var.target"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    }
+  ],
+  "complete": true,
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "expressions": {
+          "region": {
+            "references": [
+              "var.region"
+            ]
+          },
+          "s3_use_path_style": {
+            "references": [
+              "local.is_local"
+            ]
+          },
+          "skip_credentials_validation": {
+            "references": [
+              "local.is_local"
+            ]
+          },
+          "skip_metadata_api_check": {
+            "references": [
+              "local.is_local"
+            ]
+          },
+          "skip_region_validation": {
+            "references": [
+              "local.is_local"
+            ]
+          },
+          "skip_requesting_account_id": {
+            "references": [
+              "local.is_local"
+            ]
+          }
+        },
+        "full_name": "registry.terraform.io/hashicorp/aws",
+        "name": "aws",
+        "version_constraint": "~> 5.0"
+      }
+    },
+    "root_module": {
+      "outputs": {
+        "security_group_id": {
+          "expression": {
+            "references": [
+              "aws_security_group.this.id",
+              "aws_security_group.this"
+            ]
+          }
+        }
+      },
+      "resources": [
+        {
+          "address": "aws_security_group.this",
+          "expressions": {
+            "description": {
+              "constant_value": "IntentGuard managed security group"
+            },
+            "name": {
+              "references": [
+                "var.sg_name"
+              ]
+            },
+            "vpc_id": {
+              "references": [
+                "var.create_test_vpc",
+                "aws_vpc.test[0].id",
+                "aws_vpc.test[0]",
+                "aws_vpc.test",
+                "var.vpc_id"
+              ]
+            }
+          },
+          "mode": "managed",
+          "name": "this",
+          "provider_config_key": "aws",
+          "schema_version": 1,
+          "type": "aws_security_group"
+        },
+        {
+          "address": "aws_vpc.test",
+          "count_expression": {
+            "references": [
+              "var.create_test_vpc"
+            ]
+          },
+          "expressions": {
+            "cidr_block": {
+              "constant_value": "10.99.0.0/16"
+            }
+          },
+          "mode": "managed",
+          "name": "test",
+          "provider_config_key": "aws",
+          "schema_version": 1,
+          "type": "aws_vpc"
+        },
+        {
+          "address": "aws_vpc_security_group_ingress_rule.this",
+          "expressions": {
+            "cidr_ipv4": {
+              "references": [
+                "each.value.cidr",
+                "each.value"
+              ]
+            },
+            "from_port": {
+              "references": [
+                "each.value.from_port",
+                "each.value"
+              ]
+            },
+            "ip_protocol": {
+              "references": [
+                "each.value.protocol",
+                "each.value"
+              ]
+            },
+            "security_group_id": {
+              "references": [
+                "aws_security_group.this.id",
+                "aws_security_group.this"
+              ]
+            },
+            "to_port": {
+              "references": [
+                "each.value.to_port",
+                "each.value"
+              ]
+            }
+          },
+          "for_each_expression": {
+            "references": [
+              "var.ingress_rules"
+            ]
+          },
+          "mode": "managed",
+          "name": "this",
+          "provider_config_key": "aws",
+          "schema_version": 0,
+          "type": "aws_vpc_security_group_ingress_rule"
+        }
+      ],
+      "variables": {
+        "create_test_vpc": {
+          "default": false
+        },
+        "ingress_rules": {
+          "default": {},
+          "description": "Ingress rules by key: protocol, from_port, to_port and an IPv4 CIDR."
+        },
+        "localstack_endpoint": {
+          "default": "",
+          "description": "Loopback URL of LocalStack. Must stay empty when target is aws."
+        },
+        "region": {
+          "default": "us-east-1"
+        },
+        "sg_name": {
+          "description": "Name of the security group: the logical name an approved intent refers to."
+        },
+        "target": {
+          "default": "localstack",
+          "description": "localstack or aws. Set by intentguard.target through TF_VAR_target."
+        },
+        "vpc_id": {
+          "default": "",
+          "description": "Existing VPC for the security group. Leave empty together with create_test_vpc = true to make one."
+        }
+      }
+    }
+  },
+  "errored": false,
+  "format_version": "1.2",
+  "output_changes": {
+    "security_group_id": {
+      "actions": [
+        "no-op"
+      ],
+      "after": "sg-323abc076f9cd5f6c",
+      "after_sensitive": false,
+      "after_unknown": false,
+      "before": "sg-323abc076f9cd5f6c",
+      "before_sensitive": false
+    }
+  },
+  "planned_values": {
+    "outputs": {
+      "security_group_id": {
+        "sensitive": false,
+        "type": "string",
+        "value": "sg-323abc076f9cd5f6c"
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_security_group.this",
+          "mode": "managed",
+          "name": "this",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 1,
+          "sensitive_values": {
+            "egress": [],
+            "ingress": [],
+            "tags": {},
+            "tags_all": {}
+          },
+          "type": "aws_security_group",
+          "values": {
+            "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-323abc076f9cd5f6c",
+            "description": "IntentGuard managed security group",
+            "egress": [],
+            "id": "sg-323abc076f9cd5f6c",
+            "ingress": [],
+            "name": "web-sg",
+            "name_prefix": "",
+            "owner_id": "REDACTED_ACCOUNT",
+            "revoke_rules_on_delete": false,
+            "tags": {},
+            "tags_all": {},
+            "timeouts": null,
+            "vpc_id": "vpc-66ce3e7f05cb661f4"
+          }
+        },
+        {
+          "address": "aws_vpc.test[0]",
+          "index": 0,
+          "mode": "managed",
+          "name": "test",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 1,
+          "sensitive_values": {
+            "tags": {},
+            "tags_all": {}
+          },
+          "type": "aws_vpc",
+          "values": {
+            "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:vpc/vpc-66ce3e7f05cb661f4",
+            "assign_generated_ipv6_cidr_block": false,
+            "cidr_block": "10.99.0.0/16",
+            "default_network_acl_id": "acl-4bc621df79396504f",
+            "default_route_table_id": "rtb-a543b50ce28cb7146",
+            "default_security_group_id": "sg-ce43801a55a039aaa",
+            "dhcp_options_id": "default",
+            "enable_dns_hostnames": false,
+            "enable_dns_support": true,
+            "enable_network_address_usage_metrics": false,
+            "id": "vpc-66ce3e7f05cb661f4",
+            "instance_tenancy": "default",
+            "ipv4_ipam_pool_id": null,
+            "ipv4_netmask_length": null,
+            "ipv6_association_id": "",
+            "ipv6_cidr_block": "",
+            "ipv6_cidr_block_network_border_group": "",
+            "ipv6_ipam_pool_id": "",
+            "ipv6_netmask_length": 0,
+            "main_route_table_id": "rtb-a543b50ce28cb7146",
+            "owner_id": "REDACTED_ACCOUNT",
+            "tags": {},
+            "tags_all": {}
+          }
+        },
+        {
+          "address": "aws_vpc_security_group_ingress_rule.this[\"r1\"]",
+          "index": "r1",
+          "mode": "managed",
+          "name": "this",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "sensitive_values": {
+            "tags_all": {}
+          },
+          "type": "aws_vpc_security_group_ingress_rule",
+          "values": {
+            "cidr_ipv4": "10.20.0.0/16",
+            "cidr_ipv6": null,
+            "description": null,
+            "from_port": 8443,
+            "ip_protocol": "tcp",
+            "prefix_list_id": null,
+            "referenced_security_group_id": null,
+            "security_group_id": "sg-323abc076f9cd5f6c",
+            "tags": null,
+            "tags_all": {},
+            "to_port": 8443
+          }
+        }
+      ]
+    }
+  },
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.17.2",
+    "values": {
+      "outputs": {
+        "security_group_id": {
+          "sensitive": false,
+          "type": "string",
+          "value": "sg-323abc076f9cd5f6c"
+        }
+      },
+      "root_module": {
+        "resources": [
+          {
+            "address": "aws_security_group.this",
+            "depends_on": [
+              "aws_vpc.test"
+            ],
+            "mode": "managed",
+            "name": "this",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 1,
+            "sensitive_values": {
+              "egress": [],
+              "ingress": [],
+              "tags": {},
+              "tags_all": {}
+            },
+            "type": "aws_security_group",
+            "values": {
+              "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-323abc076f9cd5f6c",
+              "description": "IntentGuard managed security group",
+              "egress": [],
+              "id": "sg-323abc076f9cd5f6c",
+              "ingress": [],
+              "name": "web-sg",
+              "name_prefix": "",
+              "owner_id": "REDACTED_ACCOUNT",
+              "revoke_rules_on_delete": false,
+              "tags": {},
+              "tags_all": {},
+              "timeouts": null,
+              "vpc_id": "vpc-66ce3e7f05cb661f4"
+            }
+          },
+          {
+            "address": "aws_vpc.test[0]",
+            "index": 0,
+            "mode": "managed",
+            "name": "test",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 1,
+            "sensitive_values": {
+              "tags": {},
+              "tags_all": {}
+            },
+            "type": "aws_vpc",
+            "values": {
+              "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:vpc/vpc-66ce3e7f05cb661f4",
+              "assign_generated_ipv6_cidr_block": false,
+              "cidr_block": "10.99.0.0/16",
+              "default_network_acl_id": "acl-4bc621df79396504f",
+              "default_route_table_id": "rtb-a543b50ce28cb7146",
+              "default_security_group_id": "sg-ce43801a55a039aaa",
+              "dhcp_options_id": "default",
+              "enable_dns_hostnames": false,
+              "enable_dns_support": true,
+              "enable_network_address_usage_metrics": false,
+              "id": "vpc-66ce3e7f05cb661f4",
+              "instance_tenancy": "default",
+              "ipv4_ipam_pool_id": null,
+              "ipv4_netmask_length": null,
+              "ipv6_association_id": "",
+              "ipv6_cidr_block": "",
+              "ipv6_cidr_block_network_border_group": "",
+              "ipv6_ipam_pool_id": "",
+              "ipv6_netmask_length": 0,
+              "main_route_table_id": "rtb-a543b50ce28cb7146",
+              "owner_id": "REDACTED_ACCOUNT",
+              "tags": {},
+              "tags_all": {}
+            }
+          }
+        ]
+      }
+    }
+  },
+  "relevant_attributes": [
+    {
+      "attribute": [
+        "id"
+      ],
+      "resource": "aws_security_group.this"
+    }
+  ],
+  "resource_changes": [
+    {
+      "address": "aws_security_group.this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-323abc076f9cd5f6c",
+          "description": "IntentGuard managed security group",
+          "egress": [],
+          "id": "sg-323abc076f9cd5f6c",
+          "ingress": [],
+          "name": "web-sg",
+          "name_prefix": "",
+          "owner_id": "REDACTED_ACCOUNT",
+          "revoke_rules_on_delete": false,
+          "tags": {},
+          "tags_all": {},
+          "timeouts": null,
+          "vpc_id": "vpc-66ce3e7f05cb661f4"
+        },
+        "after_sensitive": {
+          "egress": [],
+          "ingress": [],
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {},
+        "before": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-323abc076f9cd5f6c",
+          "description": "IntentGuard managed security group",
+          "egress": [],
+          "id": "sg-323abc076f9cd5f6c",
+          "ingress": [],
+          "name": "web-sg",
+          "name_prefix": "",
+          "owner_id": "REDACTED_ACCOUNT",
+          "revoke_rules_on_delete": false,
+          "tags": {},
+          "tags_all": {},
+          "timeouts": null,
+          "vpc_id": "vpc-66ce3e7f05cb661f4"
+        },
+        "before_sensitive": {
+          "egress": [],
+          "ingress": [],
+          "tags": {},
+          "tags_all": {}
+        }
+      },
+      "mode": "managed",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_security_group"
+    },
+    {
+      "address": "aws_vpc.test[0]",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:vpc/vpc-66ce3e7f05cb661f4",
+          "assign_generated_ipv6_cidr_block": false,
+          "cidr_block": "10.99.0.0/16",
+          "default_network_acl_id": "acl-4bc621df79396504f",
+          "default_route_table_id": "rtb-a543b50ce28cb7146",
+          "default_security_group_id": "sg-ce43801a55a039aaa",
+          "dhcp_options_id": "default",
+          "enable_dns_hostnames": false,
+          "enable_dns_support": true,
+          "enable_network_address_usage_metrics": false,
+          "id": "vpc-66ce3e7f05cb661f4",
+          "instance_tenancy": "default",
+          "ipv4_ipam_pool_id": null,
+          "ipv4_netmask_length": null,
+          "ipv6_association_id": "",
+          "ipv6_cidr_block": "",
+          "ipv6_cidr_block_network_border_group": "",
+          "ipv6_ipam_pool_id": "",
+          "ipv6_netmask_length": 0,
+          "main_route_table_id": "rtb-a543b50ce28cb7146",
+          "owner_id": "REDACTED_ACCOUNT",
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_sensitive": {
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {},
+        "before": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:vpc/vpc-66ce3e7f05cb661f4",
+          "assign_generated_ipv6_cidr_block": false,
+          "cidr_block": "10.99.0.0/16",
+          "default_network_acl_id": "acl-4bc621df79396504f",
+          "default_route_table_id": "rtb-a543b50ce28cb7146",
+          "default_security_group_id": "sg-ce43801a55a039aaa",
+          "dhcp_options_id": "default",
+          "enable_dns_hostnames": false,
+          "enable_dns_support": true,
+          "enable_network_address_usage_metrics": false,
+          "id": "vpc-66ce3e7f05cb661f4",
+          "instance_tenancy": "default",
+          "ipv4_ipam_pool_id": null,
+          "ipv4_netmask_length": null,
+          "ipv6_association_id": "",
+          "ipv6_cidr_block": "",
+          "ipv6_cidr_block_network_border_group": "",
+          "ipv6_ipam_pool_id": "",
+          "ipv6_netmask_length": 0,
+          "main_route_table_id": "rtb-a543b50ce28cb7146",
+          "owner_id": "REDACTED_ACCOUNT",
+          "tags": {},
+          "tags_all": {}
+        },
+        "before_sensitive": {
+          "tags": {},
+          "tags_all": {}
+        }
+      },
+      "index": 0,
+      "mode": "managed",
+      "name": "test",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_vpc"
+    },
+    {
+      "address": "aws_vpc_security_group_ingress_rule.this[\"r1\"]",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "cidr_ipv4": "10.20.0.0/16",
+          "cidr_ipv6": null,
+          "description": null,
+          "from_port": 8443,
+          "ip_protocol": "tcp",
+          "prefix_list_id": null,
+          "referenced_security_group_id": null,
+          "security_group_id": "sg-323abc076f9cd5f6c",
+          "tags": null,
+          "tags_all": {},
+          "to_port": 8443
+        },
+        "after_sensitive": {
+          "tags_all": {}
+        },
+        "after_unknown": {
+          "arn": true,
+          "id": true,
+          "security_group_rule_id": true,
+          "tags_all": {}
+        },
+        "before": null,
+        "before_sensitive": false
+      },
+      "index": "r1",
+      "mode": "managed",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_vpc_security_group_ingress_rule"
+    },
+    {
+      "address": "aws_s3_bucket.unrelated",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "bucket": "unrelated-bucket",
+          "force_destroy": false
+        },
+        "after_sensitive": {},
+        "after_unknown": {
+          "arn": true,
+          "id": true
+        },
+        "before": null,
+        "before_sensitive": false
+      },
+      "mode": "managed",
+      "name": "unrelated",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_s3_bucket"
+    }
+  ],
+  "resource_drift": [
+    {
+      "address": "aws_security_group.this",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-323abc076f9cd5f6c",
+          "description": "IntentGuard managed security group",
+          "egress": [],
+          "id": "sg-323abc076f9cd5f6c",
+          "ingress": [],
+          "name": "web-sg",
+          "name_prefix": "",
+          "owner_id": "REDACTED_ACCOUNT",
+          "revoke_rules_on_delete": false,
+          "tags": {},
+          "tags_all": {},
+          "timeouts": null,
+          "vpc_id": "vpc-66ce3e7f05cb661f4"
+        },
+        "after_sensitive": {
+          "egress": [],
+          "ingress": [],
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {},
+        "before": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-323abc076f9cd5f6c",
+          "description": "IntentGuard managed security group",
+          "egress": [],
+          "id": "sg-323abc076f9cd5f6c",
+          "ingress": [],
+          "name": "web-sg",
+          "name_prefix": "",
+          "owner_id": "REDACTED_ACCOUNT",
+          "revoke_rules_on_delete": false,
+          "tags": null,
+          "tags_all": {},
+          "timeouts": null,
+          "vpc_id": "vpc-66ce3e7f05cb661f4"
+        },
+        "before_sensitive": {
+          "egress": [],
+          "ingress": [],
+          "tags_all": {}
+        }
+      },
+      "mode": "managed",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_security_group"
+    },
+    {
+      "address": "aws_vpc.test[0]",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:vpc/vpc-66ce3e7f05cb661f4",
+          "assign_generated_ipv6_cidr_block": false,
+          "cidr_block": "10.99.0.0/16",
+          "default_network_acl_id": "acl-4bc621df79396504f",
+          "default_route_table_id": "rtb-a543b50ce28cb7146",
+          "default_security_group_id": "sg-ce43801a55a039aaa",
+          "dhcp_options_id": "default",
+          "enable_dns_hostnames": false,
+          "enable_dns_support": true,
+          "enable_network_address_usage_metrics": false,
+          "id": "vpc-66ce3e7f05cb661f4",
+          "instance_tenancy": "default",
+          "ipv4_ipam_pool_id": null,
+          "ipv4_netmask_length": null,
+          "ipv6_association_id": "",
+          "ipv6_cidr_block": "",
+          "ipv6_cidr_block_network_border_group": "",
+          "ipv6_ipam_pool_id": "",
+          "ipv6_netmask_length": 0,
+          "main_route_table_id": "rtb-a543b50ce28cb7146",
+          "owner_id": "REDACTED_ACCOUNT",
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_sensitive": {
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {},
+        "before": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:vpc/vpc-66ce3e7f05cb661f4",
+          "assign_generated_ipv6_cidr_block": false,
+          "cidr_block": "10.99.0.0/16",
+          "default_network_acl_id": "acl-4bc621df79396504f",
+          "default_route_table_id": "rtb-a543b50ce28cb7146",
+          "default_security_group_id": "sg-ce43801a55a039aaa",
+          "dhcp_options_id": "default",
+          "enable_dns_hostnames": false,
+          "enable_dns_support": true,
+          "enable_network_address_usage_metrics": false,
+          "id": "vpc-66ce3e7f05cb661f4",
+          "instance_tenancy": "default",
+          "ipv4_ipam_pool_id": null,
+          "ipv4_netmask_length": null,
+          "ipv6_association_id": "",
+          "ipv6_cidr_block": "",
+          "ipv6_cidr_block_network_border_group": "",
+          "ipv6_ipam_pool_id": "",
+          "ipv6_netmask_length": 0,
+          "main_route_table_id": "rtb-a543b50ce28cb7146",
+          "owner_id": "REDACTED_ACCOUNT",
+          "tags": null,
+          "tags_all": {}
+        },
+        "before_sensitive": {
+          "tags_all": {}
+        }
+      },
+      "index": 0,
+      "mode": "managed",
+      "name": "test",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_vpc"
+    }
+  ],
+  "terraform_version": "1.17.2",
+  "timestamp": "2026-11-28T04:28:16Z",
+  "variables": {
+    "create_test_vpc": {
+      "value": true
+    },
+    "ingress_rules": {
+      "value": {
+        "r1": {
+          "cidr": "10.20.0.0/16",
+          "from_port": 8443,
+          "protocol": "tcp",
+          "to_port": 8443
+        }
+      }
+    },
+    "localstack_endpoint": {
+      "value": "http://localhost:4566"
+    },
+    "region": {
+      "value": "us-east-1"
+    },
+    "sg_name": {
+      "value": "web-sg"
+    },
+    "target": {
+      "value": "localstack"
+    },
+    "vpc_id": {
+      "value": ""
+    }
+  }
+}
