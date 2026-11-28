@@ -8,11 +8,18 @@ it was validated (the intent and the plan's changes), never raw.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-import streamlit as st
+# `streamlit run demo/app.py` puts demo/ on the path, not the repository root: add the root so `demo`, `experiments` and
+# `intentguard` import the same way as in the tests.
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
-from demo import health, present, results
+import streamlit as st  # noqa: E402
+
+from demo import health, present, results  # noqa: E402
 from demo.factory import DEFAULT_LOCALSTACK, DEFAULT_MODEL, DEFAULT_OLLAMA, make_session
 from demo.service import DEFAULT_FORM, HIDDEN_INSTRUCTION_PRESET, TAMPER_COMMENT_PRESET
 from intentguard.intent import canonical_json

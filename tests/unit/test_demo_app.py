@@ -174,3 +174,23 @@ def test_the_live_toggle_off_shows_the_status_lights_without_crashing(monkeypatc
     at.run()
     assert not at.exception
     assert any("could not start" in e.value for e in at.error)  # no .env in the test folder: the live session cannot be built, and the screen says so
+
+
+def test_the_script_imports_the_way_streamlit_runs_it_with_only_the_demo_folder_on_the_path(tmp_path):
+    """`streamlit run demo/app.py` puts demo/ (not the repository root) on sys.path and sets no PYTHONPATH: the bug that
+    pytest's pythonpath setting hides. Run the script's imports in a clean interpreter set up that way."""
+    import os
+    import subprocess
+
+    root = Path(APP).parent.parent
+    code = "; ".join([
+        "import sys, runpy",
+        f"sys.path[:] = [p for p in sys.path if p not in ('', {str(root)!r})]",
+        f"sys.path.insert(0, {str(Path(APP).parent)!r})",
+        f"ns = runpy.run_path({APP!r}, run_name='not_main')",
+        "assert callable(ns['main']) and 'demo.app' not in sys.modules",
+        "print('imported')",
+    ])
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout.strip() == "imported", done.stderr[-400:]

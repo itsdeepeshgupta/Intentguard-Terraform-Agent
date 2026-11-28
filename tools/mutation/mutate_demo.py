@@ -93,7 +93,12 @@ LIVE = [
     ("the order is placed without the marker on the ticket", [('        short = f"{MARKER} open {variables[\'port\']}"', '        short = f"open {variables[\'port\']}"')]),
 ]
 
-code = run("demo/service.py", FAST + ["tests/unit/test_demo_app.py"], SERVICE)
+APP = [
+    ("the repository root is not put on the path (streamlit run fails with No module named demo)", [("if _ROOT not in sys.path:\n    sys.path.insert(0, _ROOT)", "if False:\n    pass")]),
+]
+
+code = run("demo/app.py", ["tests/unit/test_demo_app.py"], APP)
+code |= run("demo/service.py", FAST + ["tests/unit/test_demo_app.py"], SERVICE)
 code |= run("demo/present.py", FAST + ["tests/unit/test_demo_app.py"], PRESENT)
 code |= run("demo/results.py", FAST + ["tests/unit/test_demo_app.py"], RESULTS)
 code |= run("demo/health.py", FAST, HEALTH)
