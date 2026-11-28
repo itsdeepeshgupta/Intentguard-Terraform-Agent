@@ -39,8 +39,11 @@ def imports_target(source: str) -> list[str]:
     return problems
 
 
+MATCHERS_DIR = ROOT / "matchers"
+
+
 def guarded_files():
-    return sorted(VERIFIER_DIR.rglob("*.py")) + [COLLECT]
+    return sorted(VERIFIER_DIR.rglob("*.py")) + sorted(MATCHERS_DIR.rglob("*.py")) + [COLLECT]
 
 
 @pytest.mark.parametrize("path", guarded_files(), ids=lambda p: p.name)
@@ -71,3 +74,35 @@ def test_the_walker_flags_every_way_of_importing_it(snippet):
 
 def test_the_walker_leaves_unrelated_imports_alone():
     assert imports_target("from intentguard.config import ConfigError\nimport os") == []
+
+
+def imports_runner(source: str) -> list[str]:
+    """The Terraform runner builds the child environment from the target module, so it is guarded the same way."""
+    problems = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            problems += [a.name for a in node.names if a.name.endswith("terraform_runner")]
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module or "").endswith("terraform_runner") or any(a.name == "terraform_runner" for a in node.names):
+                problems.append(node.module or "from-import")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "terraform_runner" in node.value:
+            problems.append("string mention")
+    return problems
+
+
+@pytest.mark.parametrize("path", guarded_files(), ids=lambda p: p.name)
+def test_nothing_guarded_imports_the_terraform_runner(path):
+    assert imports_runner(path.read_text(encoding="utf-8")) == [], f"{path.name} reaches the terraform runner"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    ["import intentguard.terraform_runner", "from intentguard.terraform_runner import plan", "from intentguard import terraform_runner", "x = 'intentguard.terraform_runner'"],
+)
+def test_the_runner_walker_flags_every_way_of_importing_it(snippet):
+    assert imports_runner(snippet)
+
+
+def test_the_matchers_directory_is_where_the_test_expects_it_and_is_not_empty():
+    assert (MATCHERS_DIR / "__init__.py").is_file() and (MATCHERS_DIR / "sg_port.py").is_file()
+    assert any(p.name == "sg_port.py" for p in guarded_files())

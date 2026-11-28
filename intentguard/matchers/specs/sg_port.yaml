@@ -1,0 +1,35 @@
+# Spec for the sg_port matcher: which Terraform resource types and attributes may express "open one port on one
+# security group". Anything not named here blocks (fail closed). Read by intentguard/matchers/sg_port.py only.
+#
+# Written against the plan JSON of the AWS provider 5.x as observed on LocalStack 4.14.0 (format_version 1.2).
+spec_version: 1
+request_type: sg_port
+
+# Plans entries whose actions are exactly one of these are not changes and are skipped.
+skip_actions: [no-op, read]
+# Every action name the matcher understands. An entry with any other action blocks (UNSUPPORTED_ACTION).
+known_actions: [no-op, read, create, update, delete]
+
+# The one resource type that carries the effect.
+effect:
+  type: aws_vpc_security_group_ingress_rule
+  allowed_actions: [create]
+  # intent field -> plan attribute. security_group is resolved to the group's name through the context type.
+  bind:
+    security_group: security_group_id
+    protocol: ip_protocol
+    from_port: from_port
+    to_port: to_port
+    cidr: cidr_ipv4
+  # Must be null (or absent): another way to open the port to somebody else.
+  must_be_null: [cidr_ipv6, prefix_list_id, referenced_security_group_id]
+  # Any value is accepted (free text or labels; they do not change who can reach what).
+  ignored: [description, tags, tags_all]
+  # May be unknown at plan time because the provider computes them on apply.
+  computed: [id, arn, security_group_rule_id, tags_all]
+
+# The security group is looked up only to learn its name. It may be present as no-op, never changed.
+context:
+  type: aws_security_group
+  id_attribute: id
+  name_attribute: name
