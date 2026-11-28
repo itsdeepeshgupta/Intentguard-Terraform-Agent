@@ -1,4 +1,4 @@
-# Mutation scripts
+﻿# Mutation scripts
 
 These are throw-away scripts. Each one breaks a source file in one specific way (a "mutation": for example, removing
 a check or widening a rule), runs the tests that should notice, and puts the file back. A mutation that makes a test
@@ -8,7 +8,8 @@ weak and should be strengthened.
 - The 19 original files (13 scripts and 6 `.out` files) were copied unchanged from the old scratch folder on
   2026-11-28. The `.out` files are the results printed when the scripts last ran. Three scripts were written on
   2026-11-28, after the copy: `mutate_gap1_variable.py`, `mutate_gap2_rejected_bind.py` and
-  `mutate_gap3_state_audit_row.py`.
+  `mutate_gap3_state_audit_row.py`. A fourth, `mutate_schema_check.py` (the shared binding-store schema check; it targets the same check as the stale
+  "schema is not checked" mutation of `mutate_5a.py`), was written later the same day.
 - Each script matches exact source text. If a source file has changed since the script was written, the mutation
   prints N/A (text not found) instead of running.
 - Run them only from the `intentguard/` folder: the paths inside are relative to it. Example:

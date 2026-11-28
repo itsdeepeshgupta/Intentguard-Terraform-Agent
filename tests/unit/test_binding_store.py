@@ -241,6 +241,13 @@ def test_a_dropped_trigger_makes_the_store_refuse_to_work(store, path):
         BindingStore(path)
 
 
+def test_a_tampered_store_is_reported_as_tampered_even_when_the_evidence_would_be_refused(store, path):
+    """bind() checks the schema before it looks at the evidence, so tampering is never hidden behind a refusal."""
+    raw(path).execute("DROP TRIGGER bindings_no_delete")
+    with pytest.raises(BindingStoreTampered):  # not BindingRefused, although the evidence has no approval
+        store.bind(evidence(binding=None, approvals=()), NOW)
+
+
 @pytest.mark.parametrize("name", ["bindings_no_update", "bindings_no_delete", "bindings_no_replace"])
 def test_a_trigger_replaced_by_one_that_does_nothing_is_detected(store, path, name):
     table = {"bindings_no_update": "BEFORE UPDATE", "bindings_no_delete": "BEFORE DELETE", "bindings_no_replace": "BEFORE INSERT"}[name]
