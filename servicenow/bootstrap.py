@@ -358,12 +358,16 @@ def check_audit(ctx: Ctx) -> list[Check]:
     for field_name in WARN_ONLY_AUDITED_FIELDS:
         row = chosen.get(field_name)
         if row is None:
-            results.append(Check(name, Status.WARN, f"no dictionary entry for {field_name}"))
-        elif not _truthy(row.get("audit")):
-            results.append(Check(name, Status.WARN, f"audit is OFF for {field_name}. Not required: u_ig_state is the "
+            results.append(Check(name, Status.WARN, f"no sys_dictionary entry for {field_name} on sc_req_item or on task"))
+            continue
+        # Say WHICH row decided: the entry on sc_req_item wins over the one inherited from task, and the flag read here
+        # is the dictionary's, which can differ from what the audit trail actually records.
+        decided_by = f"decided by the sys_dictionary row on table {row.get('name')}"
+        if not _truthy(row.get("audit")):
+            results.append(Check(name, Status.WARN, f"audit is OFF for {field_name} ({decided_by}). Not required: u_ig_state is the "
                                  "source of truth and the RITM state is only its display mapping."))  # fmt: skip
         else:
-            results.append(_pass(name, f"audit on for {field_name}"))
+            results.append(_pass(name, f"audit on for {field_name} ({decided_by})"))
     return results
 
 

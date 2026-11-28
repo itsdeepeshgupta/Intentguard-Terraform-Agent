@@ -65,6 +65,7 @@ def test_healthy_instance_passes_everything_it_can(sn):
     for table in EVIDENCE_READ_TABLES:
         assert status_of(results, f"evidence account can read {table}") is Status.PASS
     assert status_of(results, "audit flag on field state (warning only)") is Status.PASS
+    assert "decided by the sys_dictionary row on table task" in results["audit flag on field state (warning only)"].detail
 
 
 def test_every_check_the_task_asks_for_is_present(sn):
@@ -343,19 +344,46 @@ def test_state_field_audit_off_is_only_a_warning(sn, tmp_path, capsys):
     assert results["audit flag on field state (warning only)"].status is Status.WARN
     assert results["audit flag on the fields the design depends on"].status is Status.PASS
     assert not [c for c in results.values() if c.status is Status.FAIL]
+    detail = results["audit flag on field state (warning only)"].detail
+    assert "audit is OFF for state (decided by the sys_dictionary row on table task)" in detail
     code = bootstrap.main(["--check", "--env-file", write_env(tmp_path)], transport=sn.transport())
     out = capsys.readouterr().out
     assert code == 0 and "[WARN] audit flag on field state" in out and "1 warning(s)" in out
+    assert "decided by the sys_dictionary row on table task" in out  # the report itself says which row decided
 
 
 def test_sc_req_item_state_entry_overrides_the_one_on_task(sn):
     sn.tables["sys_dictionary"].append({"name": "sc_req_item", "element": "state", "audit": "false"})
-    assert results_of(sn)["audit flag on field state (warning only)"].status is Status.WARN
+    result = results_of(sn)["audit flag on field state (warning only)"]
+    assert result.status is Status.WARN
+    assert "decided by the sys_dictionary row on table sc_req_item" in result.detail and "table task" not in result.detail
+
+
+def test_the_sc_req_item_row_wins_in_the_other_direction_too(sn):
+    """Audit on for sc_req_item, off on task: the sc_req_item row decides, so it passes, and says so."""
+    for row in sn.tables["sys_dictionary"]:
+        if row["name"] == "task" and row["element"] == "state":
+            row["audit"] = "false"
+    sn.tables["sys_dictionary"].append({"name": "sc_req_item", "element": "state", "audit": "true"})
+    result = results_of(sn)["audit flag on field state (warning only)"]
+    assert result.status is Status.PASS
+    assert "audit on for state (decided by the sys_dictionary row on table sc_req_item)" in result.detail
+
+
+def test_the_order_of_the_dictionary_rows_does_not_decide_which_row_wins(sn):
+    sn.tables["sys_dictionary"].insert(0, {"name": "sc_req_item", "element": "state", "audit": "false"})  # listed first
+    first = results_of(sn)["audit flag on field state (warning only)"].detail
+    sn.tables["sys_dictionary"].pop(0)
+    sn.tables["sys_dictionary"].append({"name": "sc_req_item", "element": "state", "audit": "false"})  # listed last
+    last = results_of(sn)["audit flag on field state (warning only)"].detail
+    assert first == last and "table sc_req_item" in first
 
 
 def test_missing_state_dictionary_entry_is_a_warning_too(sn):
     sn.tables["sys_dictionary"] = [r for r in sn.tables["sys_dictionary"] if r["element"] != "state"]
-    assert results_of(sn)["audit flag on field state (warning only)"].status is Status.WARN
+    result = results_of(sn)["audit flag on field state (warning only)"]
+    assert result.status is Status.WARN
+    assert "no sys_dictionary entry for state on sc_req_item or on task" in result.detail
 
 
 def test_custom_fields_audit_off_still_fails_when_state_is_fine(sn):
