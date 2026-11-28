@@ -20,10 +20,13 @@ Exit codes: 0 ok, 1 refused or failed, 2 configuration problem.
 from __future__ import annotations
 
 import argparse
+import base64
+import ipaddress
 import json
 import re
 import sys
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -106,7 +109,8 @@ READ_TABLES = frozenset({
 })  # fmt: skip
 PATCH_FIELDS = {
     # The agent's own fields (set-state, the display hash, work notes), the intent (propose, before approval) and the
-    # test marker. Never a catalog variable, a comment, an assignment group or an approval field.
+    # test marker. Never a catalog variable, a comment, an assignment group or an approval field. (The one exception, a
+    # comment by the requester account for the demo, is a separate rule in Guard.check.)
     "sc_req_item": frozenset({"u_ig_state", "state", "u_intent_hash", "work_notes", "u_proposed_intent", "short_description"}),
     "sysapproval_approver": frozenset({"state"}),
 }
@@ -136,6 +140,7 @@ class Guard:
         self.host = urlparse(instance_url).hostname
         self.item_id: str | None = None  # set once the catalog item is resolved
         self.flow_fields: set[str] = set()  # the one sc_cat_item field `prepare` may write, once discovered
+        self.comment_users: set[str] = set()  # the user names whose requests may carry a `comments` field (the demo requester)
 
     def _body(self, request: httpx.Request) -> dict:
         try:
@@ -145,6 +150,16 @@ class Guard:
         if not isinstance(body, dict):
             raise GuardViolation("request body is not a JSON object")
         return body
+
+    @staticmethod
+    def _basic_user(request: httpx.Request) -> str | None:
+        header = request.headers.get("authorization", "")
+        if not header.lower().startswith("basic "):
+            return None
+        try:
+            return base64.b64decode(header[6:]).decode("utf-8").split(":", 1)[0]
+        except (ValueError, UnicodeDecodeError):
+            return None
 
     def check(self, request: httpx.Request) -> None:
         method, path = request.method, request.url.path
@@ -169,6 +184,8 @@ class Guard:
             if name in PATCH_FIELDS and keys and keys <= PATCH_FIELDS[name]:
                 return
             if name == "sc_cat_item" and table["id"] == self.item_id and keys and keys <= self.flow_fields:
+                return
+            if name == "sc_req_item" and keys == {"comments"} and self._basic_user(request) in self.comment_users:
                 return
         if method == "DELETE" and table and table["id"] and table["table"] in DELETE_TABLES:
             return
@@ -212,6 +229,50 @@ def _utcnow() -> datetime:
 
 
 NOTE_LIMIT = 1000
+JUSTIFICATION_LIMIT = 1000
+COMMENT_LIMIT = 500
+
+
+def _no_control(text: str, what: str) -> None:
+    if any(unicodedata.category(c).startswith("C") and c not in "\n\t" for c in text):
+        raise Refused(f"{what} has control characters")
+
+
+def demo_variables(server, port, protocol, cidr, justification) -> dict:
+    """The order variables for the demo form, validated. The justification always starts with the [IG-TEST] marker."""
+    try:
+        group = sanitise(server, "security_group") if isinstance(server, str) else None
+    except ValueError:
+        group = None
+    if group is None:
+        raise Refused("the security group name is not valid")
+    if isinstance(port, bool):
+        number = None
+    elif isinstance(port, int):
+        number = port
+    else:
+        number = int(port) if isinstance(port, str) and port.isdigit() else None
+    if number is None or not 1 <= number <= 65535:
+        raise Refused("the port must be a whole number from 1 to 65535")
+    if protocol not in ("TCP", "UDP"):
+        raise Refused("the protocol must be TCP or UDP")
+    try:
+        network = ipaddress.ip_network(cidr, strict=True) if isinstance(cidr, str) else None
+    except ValueError:
+        network = None
+    if network is None or network.version != 4:
+        raise Refused("the source range must be an IPv4 network with no host bits")
+    if not isinstance(justification, str) or len(justification) > JUSTIFICATION_LIMIT:
+        raise Refused(f"the justification must be text of at most {JUSTIFICATION_LIMIT} characters")
+    _no_control(justification, "the justification")
+    return {"server": group, "port": str(number), "protocol": protocol, "source_ip_range": str(network), "justification": f"{MARKER} {justification.strip()}".rstrip()}
+
+
+def demo_comment(text) -> str:
+    if not isinstance(text, str) or not text.strip() or len(text) > COMMENT_LIMIT:
+        raise Refused(f"the comment must be text of 1 to {COMMENT_LIMIT} characters")
+    _no_control(text, "the comment")
+    return f"{MARKER} {text.strip()}"
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -245,6 +306,8 @@ class Live:
         guarded = GuardedTransport(transport or httpx.HTTPTransport(), self.guard)
         self.client = LiveClient(settings.ticket.instance_url, settings.ticket.http_timeout_seconds, guarded)
         self.vetted: set[str] = set()  # sys_ids of records this tool may write to
+        if settings.has("requester"):
+            self.guard.comment_users.add(settings.require("requester")[0])
         # The adapter's writes go through the same two guards: the transport guard (above) and this record gate.
         self.tickets = ServiceNowTickets(settings.ticket, transport=guarded, write_gate=self._gate)
         self._item: dict | None = None
@@ -461,6 +524,19 @@ class Live:
         if not self.apply:
             self.say("\nDRY RUN: nothing was ordered. Add --apply to order.")
             return
+        row = self._place_order(item, requester, requester_row, admin, variables, BENIGN_SHORT_DESCRIPTION)
+        group_id = self._wait_for_group(row["sys_id"], str(row.get("assignment_group", "")), admin)
+        group = self.name_of("sys_user_group", group_id, admin)
+        approvals = self.get("sysapproval_approver", admin, f"sysapproval={row['sys_id']}", "sys_id,state,approver")
+        self.say(f"\nordered: {row['number']}")
+        self.say(f"assignment group: {group}")
+        self.say(f"approval records on the ticket: {len(approvals)} (the flow may add them a few seconds later)")
+        if group != EXPECTED_GROUP:
+            self.say(f"WARNING: expected {EXPECTED_GROUP!r}; the flow may not be linked (run `prepare`)")
+
+    def _place_order(self, item: dict, requester, requester_row: dict, admin, variables: dict, short_description: str) -> dict:
+        """The order as the requester, then the marker on the new ticket by the admin account. Returns the ticket row.
+        Only called with --apply (the callers print the dry run and return before this)."""
         result = self._send("POST", f"/api/sn_sc/servicecatalog/items/{item['sys_id']}/order_now", requester, "order",
                             json_body={"sysparm_quantity": 1, "variables": variables})  # fmt: skip
         request_id = next((str(result[k]) for k in ("request_id", "sys_id") if _SYS_ID.fullmatch(str(result.get(k, "")))), None)
@@ -474,17 +550,58 @@ class Live:
         row = rows[0]
         self.vetted.add(row["sys_id"])
         try:
-            self.write("PATCH", "sc_req_item", row["sys_id"], admin, "mark the ticket", {"short_description": BENIGN_SHORT_DESCRIPTION})
+            self.write("PATCH", "sc_req_item", row["sys_id"], admin, "mark the ticket", {"short_description": short_description})
         except LiveError as problem:
             raise LiveError(f"ticket {row['number']} WAS CREATED but could not be marked ({problem}); mark or delete it by hand") from None
+        return row
+
+    def order_demo(self, server: str, port, protocol: str, cidr: str, justification: str) -> dict | None:
+        """Order the "Open Inbound Port" item with a form the demo user filled in. The variables are validated strictly, the
+        free-text justification is kept (up to 1000 characters) but ALWAYS starts with the [IG-TEST] marker, and the new
+        ticket gets the marker in its short description, so the same record guard and vetting apply as for order-benign.
+        Without --apply nothing is sent and None is returned. With it, returns {"number", "sys_id", "group"}."""
+        variables = demo_variables(server, port, protocol, cidr, justification)
+        admin, requester = self.s.require("admin"), self.s.require("requester")
+        item = self.item()
+        requester_row = self.user(requester[0])
+        short = f"{MARKER} open {variables['port']}"
+        shown = {k: v for k, v in variables.items() if k != "justification"}
+        self.say(f"order '{ITEM_NAME}' as {requester[0]} with {json.dumps(shown)} and a marked justification")
+        self.say(f"then mark the new ticket's short description as {short!r} (admin account, that ticket only)")
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was ordered. Add --apply to order.")
+            return None
+        row = self._place_order(item, requester, requester_row, admin, variables, short)
         group_id = self._wait_for_group(row["sys_id"], str(row.get("assignment_group", "")), admin)
         group = self.name_of("sys_user_group", group_id, admin)
-        approvals = self.get("sysapproval_approver", admin, f"sysapproval={row['sys_id']}", "sys_id,state,approver")
         self.say(f"\nordered: {row['number']}")
-        self.say(f"assignment group: {group}")
-        self.say(f"approval records on the ticket: {len(approvals)} (the flow may add them a few seconds later)")
-        if group != EXPECTED_GROUP:
-            self.say(f"WARNING: expected {EXPECTED_GROUP!r}; the flow may not be linked (run `prepare`)")
+        return {"number": row["number"], "sys_id": row["sys_id"], "group": group}
+
+    def vetted_ticket(self, number: str) -> tuple[TicketRef, Ticket]:
+        """A ticket this tool created, read as the agent account. The marker is checked on the short description BEFORE the
+        ticket (and its free text) is read, so another ticket's text is never fetched."""
+        row = self.ritm(number, self.s.agent)
+        if not str(row.get("short_description", "")).startswith(MARKER):
+            raise Refused(f"{number} is not a ticket this tool created (needs the {MARKER} prefix)")
+        ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
+        ticket = self._read(lambda: self.tickets.get_ticket(ref))
+        self.vet_ticket(ticket)
+        return ref, ticket
+
+    def comment_as_requester(self, number: str, text: str) -> bool:
+        """The one tamper write of the demo: a customer-visible comment by the REQUESTER account on a vetted ticket, to show
+        POST_APPROVAL_CHANGE. The text starts with the marker, is at most 500 characters and has no control characters.
+        Without --apply nothing is written (returns False)."""
+        requester = self.s.require("requester")
+        body = demo_comment(text)
+        ref, _ticket = self.vetted_ticket(number)
+        self.say(f"{number}: customer-visible comment as {requester[0]} ({len(body)} characters)")
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was written. Add --apply to post the comment.")
+            return False
+        self.write("PATCH", "sc_req_item", ref.sys_id, requester, "comment", {"comments": body})
+        self.say("\ncomment posted.")
+        return True
 
     def _wait_for_group(self, ritm_id: str, current: str, admin) -> str:
         """The flow sets the assignment group a moment after the order: look again, for up to GROUP_POLL_SECONDS."""
@@ -1028,7 +1145,7 @@ class Live:
 
     # ----- cleanup -----
 
-    def cleanup(self) -> None:
+    def cleanup(self, only: str | None = None) -> None:
         admin = self.s.require("admin")
         item, requester = self.item(), self.user(self.s.require("requester")[0])
         rows = self.get("sc_req_item", admin,
@@ -1040,7 +1157,8 @@ class Live:
                 self.vet_row(row)
             except Refused:
                 continue
-            ours.append(row)
+            if only is None or row.get("number") == only:
+                ours.append(row)
         self.say(f"{MARKER} tickets of {self.s.requester_username} for {ITEM_NAME!r}: {len(ours)}")
         for row in ours:
             self.say(f"  {row['number']} (state {row.get('state')})")

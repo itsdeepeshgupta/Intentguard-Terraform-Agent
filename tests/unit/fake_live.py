@@ -238,6 +238,10 @@ class LiveFake(FakeServiceNow):
                 self.tables["sys_journal_field"].append({"sys_id": hid(f"jn-{len(self.tables['sys_journal_field'])}"), "element_id": sys_id,
                                                          "element": "work_notes", "value": body.pop("work_notes"),
                                                          "sys_created_by": user, "sys_created_on": at})  # fmt: skip
+            if table == "sc_req_item" and "comments" in body:  # a customer-visible comment: a journal entry too
+                self.tables["sys_journal_field"].append({"sys_id": hid(f"jc-{len(self.tables['sys_journal_field'])}"), "element_id": sys_id,
+                                                         "element": "comments", "value": body.pop("comments"),
+                                                         "sys_created_by": user, "sys_created_on": at})  # fmt: skip
             for name in audited:  # the value of a work note is never put in the audit row
                 self.tables["sys_audit"].append({"sys_id": hid(f"au-{len(self.tables['sys_audit'])}"), "tablename": table,
                                                  "documentkey": sys_id, "fieldname": name, "newvalue": "" if name == "work_notes" else body[name],
@@ -270,6 +274,8 @@ class LiveFake(FakeServiceNow):
             return table == "sc_req_item" and set(body) <= AGENT_FIELDS
         if table == "sysapproval_approver":
             return row["approver"] == self.ids.get(user)
+        if table == "sc_req_item" and set(body) == {"comments"}:  # a requester may comment on their own ticket
+            return row.get("opened_by") == self.ids.get(user)
         return False
 
     def _order(self, user: str, body: dict) -> httpx.Response:
