@@ -57,12 +57,22 @@ class BootstrapSettings:
 class _Values:
     """The merged view of a .env file and the process environment (the real environment wins)."""
 
-    def __init__(self, env_file: str | Path | None) -> None:
+    def __init__(
+        self, env_file: str | Path | None, prefixes: tuple[str, ...] = ("SERVICENOW_", "IG_")
+    ) -> None:
         values: dict[str, str | None] = {}
         if env_file is not None and Path(env_file).is_file():
             values.update(dotenv_values(env_file))
-        values.update({k: v for k, v in os.environ.items() if k.startswith(("SERVICENOW_", "IG_"))})
+        values.update({k: v for k, v in os.environ.items() if k.startswith(prefixes)})
         self._values = values
+
+    def get(self, name: str) -> str:
+        """An optional value: stripped, empty when unset."""
+        return (self._values.get(name) or "").strip()
+
+    def items_with_prefix(self, *prefixes: str) -> list[tuple[str, str]]:
+        """Every (name, stripped value) whose name starts with one of the prefixes (names only matter to callers)."""
+        return [(k, (v or "").strip()) for k, v in self._values.items() if k.startswith(prefixes)]
 
     def required(self, name: str) -> str:
         value = (self._values.get(name) or "").strip()
