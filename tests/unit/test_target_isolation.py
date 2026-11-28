@@ -40,10 +40,11 @@ def imports_target(source: str) -> list[str]:
 
 
 MATCHERS_DIR = ROOT / "matchers"
+GATE = ROOT / "gate.py"
 
 
 def guarded_files():
-    return sorted(VERIFIER_DIR.rglob("*.py")) + sorted(MATCHERS_DIR.rglob("*.py")) + [COLLECT]
+    return sorted(VERIFIER_DIR.rglob("*.py")) + sorted(MATCHERS_DIR.rglob("*.py")) + [COLLECT, GATE]
 
 
 @pytest.mark.parametrize("path", guarded_files(), ids=lambda p: p.name)
@@ -81,11 +82,11 @@ def imports_runner(source: str) -> list[str]:
     problems = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
-            problems += [a.name for a in node.names if a.name.endswith("terraform_runner")]
+            problems += [a.name for a in node.names if a.name.endswith(("terraform_runner", "plan_source"))]
         elif isinstance(node, ast.ImportFrom):
-            if (node.module or "").endswith("terraform_runner") or any(a.name == "terraform_runner" for a in node.names):
+            if (node.module or "").endswith(("terraform_runner", "plan_source")) or any(a.name in ("terraform_runner", "plan_source") for a in node.names):
                 problems.append(node.module or "from-import")
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "terraform_runner" in node.value:
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and ("terraform_runner" in node.value or "plan_source" in node.value):
             problems.append("string mention")
     return problems
 
@@ -97,7 +98,7 @@ def test_nothing_guarded_imports_the_terraform_runner(path):
 
 @pytest.mark.parametrize(
     "snippet",
-    ["import intentguard.terraform_runner", "from intentguard.terraform_runner import plan", "from intentguard import terraform_runner", "x = 'intentguard.terraform_runner'"],
+    ["import intentguard.terraform_runner", "from intentguard.terraform_runner import plan", "from intentguard import terraform_runner", "x = 'intentguard.terraform_runner'", "from intentguard.plan_source import produce_plan", "from intentguard import plan_source"],
 )
 def test_the_runner_walker_flags_every_way_of_importing_it(snippet):
     assert imports_runner(snippet)
