@@ -82,11 +82,11 @@ def imports_runner(source: str) -> list[str]:
     problems = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
-            problems += [a.name for a in node.names if a.name.endswith(("terraform_runner", "plan_source"))]
+            problems += [a.name for a in node.names if a.name.endswith(("terraform_runner", "plan_source", "provenance_store"))]
         elif isinstance(node, ast.ImportFrom):
-            if (node.module or "").endswith(("terraform_runner", "plan_source")) or any(a.name in ("terraform_runner", "plan_source") for a in node.names):
+            if (node.module or "").endswith(("terraform_runner", "plan_source", "provenance_store")) or any(a.name in ("terraform_runner", "plan_source", "provenance_store") for a in node.names):
                 problems.append(node.module or "from-import")
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and ("terraform_runner" in node.value or "plan_source" in node.value):
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and ("terraform_runner" in node.value or "plan_source" in node.value or "provenance_store" in node.value):
             problems.append("string mention")
     return problems
 
@@ -98,7 +98,7 @@ def test_nothing_guarded_imports_the_terraform_runner(path):
 
 @pytest.mark.parametrize(
     "snippet",
-    ["import intentguard.terraform_runner", "from intentguard.terraform_runner import plan", "from intentguard import terraform_runner", "x = 'intentguard.terraform_runner'", "from intentguard.plan_source import produce_plan", "from intentguard import plan_source"],
+    ["import intentguard.terraform_runner", "from intentguard.terraform_runner import plan", "from intentguard import terraform_runner", "x = 'intentguard.terraform_runner'", "from intentguard.plan_source import produce_plan", "from intentguard.provenance_store import ProvenanceStore", "from intentguard import plan_source"],
 )
 def test_the_runner_walker_flags_every_way_of_importing_it(snippet):
     assert imports_runner(snippet)
