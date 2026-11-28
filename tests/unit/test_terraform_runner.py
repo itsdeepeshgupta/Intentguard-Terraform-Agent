@@ -8,10 +8,11 @@ import pytest
 from intentguard import terraform_runner as R
 from intentguard.target import TargetSettings
 from intentguard.terraform_runner import TerraformError
+from tests.creds import ambient_value, make_aws_key_id, make_secret_key, make_token
 
-REAL_KEY = "AKIAREALLOOKINGKEY1"
-REAL_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYREALSECRET"
-REAL_TOKEN = "IQoJb3JpZ2luX2VjREALLOOKINGTOKEN"
+REAL_KEY = make_aws_key_id()
+REAL_SECRET = make_secret_key()
+REAL_TOKEN = make_token()
 
 LOCAL = TargetSettings(target="localstack", region="us-east-1", endpoint="http://localhost:4566")
 AWS = TargetSettings(
@@ -36,7 +37,7 @@ class FakeRun:
 @pytest.fixture(autouse=True)
 def ambient(monkeypatch):
     for name, value in {
-        "AWS_ACCESS_KEY_ID": "AKIAAMBIENT00000000", "AWS_SECRET_ACCESS_KEY": "ambient-secret", "AWS_PROFILE": "ambient",
+        "AWS_ACCESS_KEY_ID": make_aws_key_id(), "AWS_SECRET_ACCESS_KEY": ambient_value(), "AWS_PROFILE": "ambient",
         "AWS_ENDPOINT_URL": "https://ambient.example", "TF_VAR_other": "ambient", "TF_LOG": "TRACE",
     }.items():  # fmt: skip
         monkeypatch.setenv(name, value)

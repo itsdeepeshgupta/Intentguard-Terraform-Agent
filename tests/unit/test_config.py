@@ -1,6 +1,7 @@
 import pytest
 
 from intentguard.config import ConfigError, load_settings
+import secrets
 
 KEYS = [
     "SERVICENOW_INSTANCE_URL",
@@ -23,7 +24,8 @@ def write_env(tmp_path, body):
     return path
 
 
-GOOD = "SERVICENOW_INSTANCE_URL=https://dev1.service-now.com/\nSERVICENOW_USERNAME=agent\nSERVICENOW_PASSWORD=REDACTED-TEST-PASSWORD\n"
+PASSWORD = secrets.token_urlsafe(12)  # generated per run, so no password literal is in the source
+GOOD = "SERVICENOW_INSTANCE_URL=https://dev1.service-now.com/\nSERVICENOW_USERNAME=agent\nSERVICENOW_PASSWORD=" + PASSWORD + "\n"
 
 
 def test_loads_from_env_file(tmp_path):
@@ -35,8 +37,8 @@ def test_loads_from_env_file(tmp_path):
 
 def test_password_never_in_repr(tmp_path):
     settings = load_settings(write_env(tmp_path, GOOD))
-    assert "REDACTED-TEST-PASSWORD" not in repr(settings)
-    assert settings.password == "REDACTED-TEST-PASSWORD"
+    assert PASSWORD not in repr(settings)
+    assert settings.password == PASSWORD
 
 
 def test_real_environment_wins_over_file(tmp_path, monkeypatch):

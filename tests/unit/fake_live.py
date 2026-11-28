@@ -17,10 +17,12 @@ import re
 import httpx
 
 from tests.unit.fake_servicenow import ADMIN, AGENT, EVIDENCE, FakeServiceNow
+import secrets
+from tests.creds import make_password
 
-ANITA = ("anita.verma", "anita-pw-SENTINEL-4")
-RAVI = ("ravi.shankar", "ravi-pw-SENTINEL-5")
-SECRET_TEXT = "SECRET-TICKET-TEXT-do-not-print"
+ANITA = ("anita.verma", make_password())
+RAVI = ("ravi.shankar", make_password())
+SECRET_TEXT = f"SECRET-TICKET-TEXT-{secrets.token_hex(6)}"
 CREATED = "2026-11-22 11:00:00"  # when tickets, variables and approval records are created
 NOW = "2026-11-22 12:00:00"  # when a write by the tool happens (the approver's decision)
 AGENT_AT = "2026-11-22 11:30:00"  # when the agent account writes: before the approval, as in a real run

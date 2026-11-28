@@ -8,6 +8,7 @@ import pytest
 from intentguard import plan_source as P
 from intentguard.target import TargetSettings
 from intentguard.terraform_runner import TerraformError
+from tests.creds import make_aws_key_id
 
 LOCAL = TargetSettings(target="localstack", region="us-east-1", endpoint="http://localhost:4566")
 PLAN = {"format_version": "1.2", "resource_changes": []}
@@ -36,7 +37,7 @@ def test_it_runs_init_plan_show_in_order_and_returns_the_parsed_plan(tmp_path):
 
 
 def test_every_call_gets_the_from_scratch_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAAMBIENT00000000")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", make_aws_key_id())
     monkeypatch.setenv("AWS_PROFILE", "ambient")
     run = FakeRun()
     P.produce_plan(LOCAL, tmp_path, runner=run)

@@ -9,10 +9,11 @@ import pytest
 
 from intentguard import target as T
 from intentguard.target import TargetError
+from tests.creds import ambient_value, make_aws_key_id, make_secret_key, make_token
 
-REAL_KEY = "AKIAREALLOOKINGKEY1"
-REAL_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYREALSECRET"
-REAL_TOKEN = "IQoJb3JpZ2luX2VjREALLOOKINGTOKEN"
+REAL_KEY = make_aws_key_id()
+REAL_SECRET = make_secret_key()
+REAL_TOKEN = make_token()
 ACCOUNT = "123456789012"
 OTHER = "999999999999"
 
@@ -276,16 +277,16 @@ def test_aws_child_env_with_a_profile_passes_home_only_then(tmp_path):
 # ----- the child environment is built from scratch -----
 
 AMBIENT = {
-    "AWS_ACCESS_KEY_ID": "AKIAAMBIENTKEY00000",
-    "AWS_SECRET_ACCESS_KEY": "ambient-secret",
-    "AWS_SESSION_TOKEN": "ambient-token",
+    "AWS_ACCESS_KEY_ID": make_aws_key_id(),
+    "AWS_SECRET_ACCESS_KEY": ambient_value(),
+    "AWS_SESSION_TOKEN": ambient_value(),
     "AWS_PROFILE": "ambient-profile",
     "AWS_REGION": "eu-central-1",
     "AWS_DEFAULT_REGION": "eu-central-1",
     "AWS_ENDPOINT_URL_S3": "https://ambient.example",
-    "AWS_SHARED_CREDENTIALS_FILE": "/ambient/credentials",
+    "AWS_SHARED_CREDENTIALS_FILE": ambient_value(),
     "AWS_CONFIG_FILE": "/ambient/config",
-    "AWS_WEB_IDENTITY_TOKEN_FILE": "/ambient/token",
+    "AWS_WEB_IDENTITY_TOKEN_FILE": ambient_value(),
     "AWS_ROLE_ARN": "arn:aws:iam::000000000000:role/ambient",
     "TF_VAR_other": "ambient",
     "TF_CLI_ARGS": "-lock=false",

@@ -13,10 +13,11 @@ import copy
 import re
 
 import httpx
+from tests.creds import make_password
 
-ADMIN = ("admin", "admin-pw-SENTINEL-1")
-AGENT = ("intentguard.agent", "agent-pw-SENTINEL-2")
-EVIDENCE = ("intentguard.evidence", "evidence-pw-SENTINEL-3")
+ADMIN = ("admin", make_password())
+AGENT = ("intentguard.agent", make_password())
+EVIDENCE = ("intentguard.evidence", make_password())
 
 _COND = re.compile(
     r"^(?P<f>[a-z_][\w.]*?)(?:(?P<empty>ISEMPTY)|(?P<notempty>ISNOTEMPTY)|STARTSWITH(?P<sw>.*)|IN(?P<in>.+)"
