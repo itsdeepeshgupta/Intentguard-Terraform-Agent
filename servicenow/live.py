@@ -32,8 +32,11 @@ import httpx
 from pydantic import ValidationError
 
 from intentguard.collect import collect_evidence
+from intentguard.cli import UsageError, find_provenance, _load_plan, _read_limited
 from intentguard.config import ConfigError, LiveSettings, load_live_settings
+from intentguard.gate import GateVerdict, gate
 from intentguard.intent import canonical_json, intent_hash, parse_intent_json, safe_error_summary
+from intentguard.intent.identifiers import sanitise
 from intentguard.intent.schema import Intent
 from intentguard.ticket_source import (
     ApprovalState,
@@ -57,6 +60,7 @@ from intentguard.verifier.bindings import (
     BindingStore,
     ReadOnlyBindingStore,
 )
+from intentguard.provenance_store import ProvenanceError
 from intentguard.verifier.post_approval import approver_of_record, blocking_events
 
 MARKER = "[IG-TEST]"
@@ -205,6 +209,17 @@ class LiveClient:
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+NOTE_LIMIT = 1000
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def gate_note_text(verdict: GateVerdict) -> str:
+    """The one work note `gate-note` may post: a fixed prefix and the gate's own ticket-safe summary (codes and
+    identifier-shaped addresses). Nothing from the command line, a plan value or a ticket field."""
+    text = f"IntentGuard plan gate: {verdict.summary}"
+    return text if len(text) <= NOTE_LIMIT else text[: NOTE_LIMIT - 3] + "..."
 
 
 def live_check_text(moment: datetime) -> str:
@@ -430,12 +445,18 @@ class Live:
 
     # ----- order-benign -----
 
-    def order_benign(self) -> None:
+    def order_benign(self, server: str | None = None) -> None:
         admin, requester = self.s.require("admin"), self.s.require("requester")
+        shown = dict(BENIGN_VARIABLES)
+        if server is not None:  # a different group name (AWS refuses names that start with sg-); same pattern as the intent schema
+            try:
+                shown["server"] = sanitise(server, "security_group")
+            except ValueError:
+                raise Refused("--server is not a valid security group name") from None
         item = self.item()
         requester_row = self.user(requester[0])
-        variables = {**BENIGN_VARIABLES, "justification": BENIGN_JUSTIFICATION}
-        self.say(f"order '{ITEM_NAME}' as {requester[0]} with {json.dumps(BENIGN_VARIABLES)} and a marked justification")
+        variables = {**shown, "justification": BENIGN_JUSTIFICATION}
+        self.say(f"order '{ITEM_NAME}' as {requester[0]} with {json.dumps(shown)} and a marked justification")
         self.say(f"then mark the new ticket's short description as {BENIGN_SHORT_DESCRIPTION!r} (admin account, that ticket only)")
         if not self.apply:
             self.say("\nDRY RUN: nothing was ordered. Add --apply to order.")
@@ -575,6 +596,43 @@ class Live:
             final = verify_approval(after)
             self._print_verdict(after, final, "after binding")
             return final.passed
+
+    # ----- gate-note -----
+
+    def gate_note(self, number: str, plan_path: str, tfvars_path: str, commit: str, provenance_path: str | None,
+                  require_provenance: bool) -> bool:  # fmt: skip
+        """Run the gate for a ticket this tool created and post its summary as ONE work note by the agent account.
+
+        Reads only (ticket, binding store, provenance store, two local files). The note text is gate_note_text(): codes
+        and addresses from the gate, never a plan value or ticket text. The ownership guard runs first; without --apply
+        the note is only shown. Returns True when the gate passes."""
+        row = self.ritm(number, self.s.agent)
+        ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
+        ticket = self._read(lambda: self.tickets.get_ticket(ref))
+        self.vet_ticket(ticket)  # the [IG-TEST] marker guard, before anything else is read or computed
+        if not _COMMIT_SHA.fullmatch(commit):
+            raise Refused("--commit must be a full lowercase hex sha (40 or 64 characters)")
+        try:
+            plan = _load_plan(plan_path)
+            tfvars = _read_limited(tfvars_path, 5 * 1024 * 1024)
+        except UsageError as problem:
+            raise Refused(str(problem)) from None
+        with ReadOnlyBindingStore(self.bindings_path) as store:
+            evidence = self._evidence(ref, store)
+        record = find_provenance(provenance_path, ref.sys_id, plan) if provenance_path else None
+        verdict = gate(evidence, plan, provenance=record, commit_sha=commit, tfvars_bytes=tfvars, require_provenance=require_provenance)
+        text = gate_note_text(verdict)
+        self.say(f"gate verdict for {number}: {'PASS' if verdict.passed else 'BLOCKED'}")
+        self.say(f"work note (internal, not a comment) as {self.s.agent[0]}: {text!r}")
+        if not self.apply:
+            self.say("\nDRY RUN: nothing was written. Add --apply to post the note.")
+            return verdict.passed
+        try:
+            self.tickets.add_work_note(ref, text)
+        except TicketSourceError as problem:
+            raise LiveError(f"adapter: {problem}") from None
+        self.say("\nposted and read back from the journal.")
+        return verdict.passed
 
     # ----- note -----
 
@@ -1028,7 +1086,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("prepare", "show (and with --apply make) the setup changes")
     p.add_argument("--clear-stray", default=STRAY_DEFAULT, metavar="RITM", help=f"ticket whose stray u_ig_state may be cleared (default {STRAY_DEFAULT})")  # fmt: skip
     p.add_argument("--flow-field", metavar="FIELD", help="the sc_cat_item field to link the flow with, if more than one fits")  # fmt: skip
-    command("order-benign", "order the benign request as the requester")
+    p = command("order-benign", "order the benign request as the requester")
+    p.add_argument("--server", default=None, metavar="NAME", help="the security group name to order (default sg-web; AWS refuses names that start with sg-)")  # fmt: skip
     command("propose", "write u_proposed_intent as the agent account", number=True)
     p = command("approve", "approve as the approver, with his own credentials", number=True)
     p.add_argument("--allow-non-manager", action="store_true", help="negative tests only")
@@ -1043,6 +1102,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = command("set-state", "write u_ig_state (and the mapped RITM state) as the agent account", number=True)
     p.add_argument("state", choices=[s.value for s in IGState], help="the new IntentGuard state")
     p.add_argument("--rejected", action="store_true", help="with 'closed': the approval was rejected (RITM state Closed Incomplete)")
+    p = command("gate-note", "run the plan gate and post its summary as one work note by the agent account", number=True)
+    p.add_argument("--plan", required=True, metavar="plan.json")
+    p.add_argument("--tfvars", required=True, metavar="vars.json")
+    p.add_argument("--commit", required=True, metavar="SHA")
+    p.add_argument("--provenance", default=None, metavar="PATH", help="the provenance store (opened read-only)")
+    p.add_argument("--require-provenance", action="store_true")
+    p.add_argument("--bindings-db", default=None, metavar="PATH", help=f"the binding store (default {DEFAULT_PATH.as_posix()})")
     command("cleanup", f"list (and with --apply delete) the {MARKER} tickets")
     return parser
 
@@ -1069,7 +1135,7 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
         if args.command == "prepare":
             live.prepare(args.clear_stray, args.flow_field)
         elif args.command == "order-benign":
-            live.order_benign()
+            live.order_benign(args.server)
         elif args.command == "propose":
             live.propose(args.number)
         elif args.command == "approve":
@@ -1084,6 +1150,8 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
             live.set_state(args.number, IGState(args.state), args.rejected)
         elif args.command == "verify":
             passed = live.verify(args.number, args.bind)
+        elif args.command == "gate-note":
+            passed = live.gate_note(args.number, args.plan, args.tfvars, args.commit, args.provenance, args.require_provenance)
         else:
             live.cleanup()
     except ConfigError as problem:
@@ -1095,13 +1163,16 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
     except BindingError as problem:
         print(f"ERROR: the binding store: {problem}", file=sys.stderr)
         return 1
+    except ProvenanceError as problem:
+        print(f"ERROR: the provenance store: {problem}", file=sys.stderr)
+        return 1
     except Refused as problem:
         print(f"REFUSED: {problem}", file=sys.stderr)
         return 1
     except LiveError as problem:
         print(f"ERROR: {problem}", file=sys.stderr)
         return 1
-    return 0 if passed else 1  # only verify can fail without an error: it exits 1 unless the verdict is PASS
+    return 0 if passed else 1  # verify and gate-note can fail without an error: they exit 1 unless the verdict is PASS
 
 
 if __name__ == "__main__":

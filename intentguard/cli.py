@@ -113,18 +113,23 @@ def _evidence(args: argparse.Namespace, source):
         return ref, collect_evidence(source, store, ref, agent_user_name=source.agent_user)
 
 
+def find_provenance(path: str, ticket_sys_id: str, plan: Any):
+    """The record for exactly this ticket and plan, else the ticket's latest recorded one (so that a swapped plan shows as
+    a mismatch instead of as a missing record). Opens the store read-only."""
+    with ReadOnlyProvenanceStore(path) as store:
+        digest = plan_sha256(plan)
+        record = store.get(ticket_sys_id, digest) if digest else None
+        if record is None:
+            record = store.latest(ticket_sys_id)
+        return record
+
+
 def _cmd_gate(args: argparse.Namespace, deps: "_Deps") -> int:
     _check_common(args)
     plan = _load_plan(args.plan)
     tfvars = _read_limited(args.tfvars, MAX_TFVARS_BYTES)
     ref, evidence = _evidence(args, deps.source_factory(args))
-    record = None
-    if args.provenance:
-        with ReadOnlyProvenanceStore(args.provenance) as store:
-            digest = plan_sha256(plan)
-            record = store.get(ref.sys_id, digest) if digest else None
-            if record is None:  # no row for this plan: show what was recorded for the ticket, so the mismatch is reported
-                record = store.latest(ref.sys_id)
+    record = find_provenance(args.provenance, ref.sys_id, plan) if args.provenance else None
     verdict = gate(
         evidence, plan, provenance=record, commit_sha=args.commit, tfvars_bytes=tfvars, require_provenance=args.require_provenance
     )  # fmt: skip
