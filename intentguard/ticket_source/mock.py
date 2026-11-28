@@ -240,6 +240,13 @@ class MockTickets:
         chosen.sort(key=lambda r: (r.ticket["created_at"], r.ticket["number"]))
         return [self._ref(r) for r in chosen[:limit]]
 
+    def ref_for_number(self, number: str) -> TicketRef:
+        """The ref of a fixture ticket by its RITM number."""
+        for record in self._records.values():
+            if record.ticket["number"] == number:
+                return self._ref(record)
+        raise TicketNotFoundError("no such ticket")
+
     def get_ticket(self, ref: TicketRef) -> Ticket:
         record = self._rec(ref)
         t = record.ticket

@@ -119,7 +119,7 @@ def test_record_from_json_round_trips_and_is_strict():
         json.dumps({**data, "extra": "x"}), json.dumps({k: v for k, v in data.items() if k != "target"}), json.dumps(data, indent=2),
         json.dumps(data, sort_keys=False), "[]", "null", "not json", json.dumps({**data, "commit_sha": 5}),
     ):
-        with pytest.raises((ValueError, TypeError)):
+        with pytest.raises(ValueError):  # always the module's own refusal, never an accident of TypeError
             P.record_from_json(bad)
 
 

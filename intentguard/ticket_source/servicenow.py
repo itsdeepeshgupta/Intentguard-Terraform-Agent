@@ -291,6 +291,15 @@ class ServiceNowTickets:
         rows = self._rows("sc_req_item", "agent", query, "sys_id,number", limit=limit)
         return [TicketRef(sys_id=_sys_id(r["sys_id"], "sc_req_item"), number=r["number"]) for r in rows]
 
+    def ref_for_number(self, number: str) -> TicketRef:
+        """The ref of a ticket by its RITM number (a read as the agent account). Raises TicketNotFoundError."""
+        if not isinstance(number, str) or not re.fullmatch(r"RITM[0-9]{7,}", number):
+            raise TicketNotFoundError("no such ticket")
+        rows = self._rows("sc_req_item", "agent", f"number={number}", "sys_id,number", limit=2)
+        if len(rows) != 1 or rows[0].get("number") != number:
+            raise TicketNotFoundError("no such ticket")
+        return TicketRef(sys_id=_sys_id(rows[0]["sys_id"], "sc_req_item"), number=number)
+
     def get_ticket(self, ref: TicketRef) -> Ticket:
         row = self._ritm(ref)
         users = self._users([row.get("requested_for"), row.get("opened_by")])
