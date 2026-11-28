@@ -122,6 +122,8 @@ class TfAgent:
     def generate(self, intent: Intent) -> TfResult:
         if not isinstance(intent, Intent) or not all(isinstance(i, SgPortItem) for i in intent.items):
             return TfResult(None, REFUSE_UNSUPPORTED_ITEM, 0)
+        if len({item.security_group for item in intent.items}) > 1:  # the module manages exactly one security group
+            return TfResult(None, REFUSE_UNSUPPORTED_ITEM, 0)
         base = canonical_json(intent)
         user = base
         for attempt in range(1, MAX_ATTEMPTS + 1):

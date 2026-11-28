@@ -77,9 +77,9 @@ def test_a_model_name_is_required(model):
 def test_every_failure_is_an_llm_error_without_prompt_or_answer_text(handler):
     client = OllamaClient("m", transport=transport(handler))
     with pytest.raises(LLMError) as err:
-        client.complete("SYSTEM-SECRET", "USER-SECRET")
+        client.complete("SYSTEM-MARKER", "USER-MARKER")
     text = str(err.value)
-    assert "SECRET" not in text and "boom" not in text and "the-model-text" not in text and "model not found" not in text
+    assert "MARKER" not in text and "boom" not in text and "the-model-text" not in text and "model not found" not in text
 
 
 def test_no_request_goes_to_any_other_host():

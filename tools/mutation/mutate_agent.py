@@ -71,6 +71,8 @@ TF = [
     ("any vpc_id is accepted", [('        if not isinstance(data["vpc_id"], str) or not _VPC.fullmatch(data["vpc_id"]):', "        if False:")]),
     ("any region is accepted", [('        if not isinstance(data["region"], str) or not _REGION.fullmatch(data["region"]):', "        if False:")]),
     ("the model is called for an unsupported item", [("        if not isinstance(intent, Intent) or not all(isinstance(i, SgPortItem) for i in intent.items):", "        if False:")]),
+    ("an intent for two groups is sent to the model", [("        if len({item.security_group for item in intent.items}) > 1:", "        if False:")]),
+    ("an intent for two groups is refused even when it is one group", [("        if len({item.security_group for item in intent.items}) > 1:", "        if len(intent.items) > 1:")]),
     ("there is no retry", [("MAX_ATTEMPTS = 2\n", "MAX_ATTEMPTS = 1\n")]),
     ("the retry prompt echoes the value", [('            user = f"{base}\\n\\nYour previous answer was not accepted ({reason}). Answer again with only the corrected JSON object."', '            user = f"{base}\\n\\nYour previous answer was not accepted ({reason}). Answer: {answer}"')]),
     ("the model is shown more than the intent", [("        base = canonical_json(intent)\n", "        base = canonical_json(intent) + ' ticket text'\n")]),

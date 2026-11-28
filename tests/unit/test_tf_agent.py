@@ -82,6 +82,14 @@ def test_an_intent_with_another_item_type_is_refused_without_calling_the_model()
     assert T.TfAgent(ScriptedLLM([])).generate("not an intent").refusal == T.REFUSE_UNSUPPORTED_ITEM
 
 
+def test_an_intent_for_two_security_groups_is_refused_because_the_module_manages_one():
+    two = make_intent({"port": 443, "cidr": "10.20.0.0/16", "security_group": "web-sg"}, {"port": 443, "cidr": "10.20.0.0/16", "security_group": "db-sg"})
+    result, llm = generate([json.dumps(tfvars())], two)
+    assert result.refusal == T.REFUSE_UNSUPPORTED_ITEM and llm.calls == []
+    same = make_intent({"port": 443, "cidr": "10.20.0.0/16", "security_group": "web-sg"}, {"port": 80, "cidr": "10.20.0.0/16", "security_group": "web-sg"})
+    assert generate([json.dumps(tfvars())], same)[1].calls != []
+
+
 def test_the_agent_does_not_check_values_against_the_intent_that_is_the_gates_job():
     wrong = tfvars(ingress_rules={"r1": {"protocol": "tcp", "from_port": 22, "to_port": 22, "cidr": "0.0.0.0/0"}})
     assert generate([json.dumps(wrong)])[0].tfvars["ingress_rules"]["r1"]["cidr"] == "0.0.0.0/0"
