@@ -97,7 +97,7 @@ def scan_text(path: str, text: str) -> list[tuple[str, int, str]]:
         if path.endswith(".py"):
             for string in STRING.finditer(line):  # only inside a string literal: NAME=None in code is not a credential
                 for match in ENV_ASSIGN.finditer(string.group(2)):
-                    if not _named_ok(match.group("v")):
+                    if not _named_ok(match.group("v").rstrip("),;]}")):  # code text such as "NAME=None)" is not a value
                         findings.append((path, number, "env-assignment"))
             pair = PAIR.match(line)
             if pair and PAIR_HINT.search(pair.group("second")) and not _named_ok(pair.group("second")):

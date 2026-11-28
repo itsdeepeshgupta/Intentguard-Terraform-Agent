@@ -184,3 +184,26 @@ def test_the_credential_generators_look_like_credentials_and_differ_each_call():
     assert len(creds.make_secret_key()) >= 40 and len(creds.make_token()) >= 50
     assert creds.make_password("a").startswith("a-") and creds.make_password() != creds.make_password()
     assert creds.ambient_value().startswith("ambient-")
+
+
+def test_the_real_env_example_holds_placeholders_only():
+    """Every credential-like variable is empty, and the instance URL is a placeholder, not a real instance."""
+    import re
+
+    values = {}
+    for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#") and "=" in line:
+            name, _, value = line.partition("=")
+            values[name.strip()] = value.strip()
+    assert values  # the file lists its variables
+    for name, value in values.items():
+        if re.search(r"PASSWORD|SECRET|TOKEN|ACCESS_KEY|API_KEY", name):
+            assert value == "", f"{name} must be empty in .env.example"
+    assert "your-instance" in values["SERVICENOW_INSTANCE_URL"]
+    assert values["ALLOW_AWS_APPLY"] == "false" and values["TARGET"] == "localstack"
+    assert values["LOCALSTACK_ENDPOINT"].startswith(("http://localhost", "http://127.0.0.1"))
+
+
+def test_code_text_inside_a_string_is_not_an_env_value():
+    assert kinds("a.py", 'hint = "load(tmp_path, AWS_SECRET_ACCESS_KEY=None)"') == []
+    assert kinds("a.py", f'body = "AWS_SECRET_ACCESS_KEY={PW})"') == ["env-assignment"]
