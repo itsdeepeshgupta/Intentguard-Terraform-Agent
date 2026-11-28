@@ -1759,3 +1759,32 @@ def test_verify_has_no_apply_option_and_the_default_store_is_the_git_ignored_one
     parsed = live.build_parser().parse_args(["verify", "RITM0010100"])
     assert parsed.bind is False and parsed.bindings_db is None
     assert live.DEFAULT_PATH.as_posix() == "data/bindings.db"
+
+
+# ----- verify --bind on a REJECTED ticket -----
+
+
+def test_bind_on_a_rejected_ticket_exits_1_prints_the_reason_and_leaves_the_store_empty(run, fake, db):
+    """A rejection is a decision but not an approval: nothing may be bound, and the command says why."""
+    ritm = fake.make_test_ticket("RITM0010100", approval=False, flow=True)
+    assert run("propose", "RITM0010100", "--apply")[0] == 0
+    reject(fake, ritm)  # the manager rejected it, in the UI, with his own account
+    fake.requests.clear()
+    fake.writes.clear()
+    code, out, err = vrun(run, db, "--bind")
+    assert code == 1
+    assert "not bound: APPROVAL_NOT_APPROVED" in out  # exactly this reason: nothing else is wrong with the ticket
+    assert "bound in" not in out and "after binding" not in out  # no success message, no second verdict
+    assert stored(db, ritm) is None  # the store holds nothing for this ticket ...
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM bindings").fetchone() == (0,)  # ... or for any other
+    assert methods(fake) == {"GET"} and fake.writes == []  # and nothing was sent to ServiceNow
+
+
+def test_a_rejected_ticket_stays_unbindable_however_often_the_bind_is_tried(run, fake, db):
+    ritm = fake.make_test_ticket("RITM0010100", approval=False, flow=True)
+    assert run("propose", "RITM0010100", "--apply")[0] == 0
+    reject(fake, ritm)
+    for _ in range(3):
+        code, out, _ = vrun(run, db, "--bind")
+        assert code == 1 and "not bound: APPROVAL_NOT_APPROVED" in out
+    assert stored(db, ritm) is None
