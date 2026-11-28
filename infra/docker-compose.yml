@@ -1,0 +1,18 @@
+# LocalStack for the IntentGuard prototype. Bound to the loopback interface only: nothing outside this machine can
+# reach it. The image tag is pinned; do not use "latest".
+#
+# Why 4.14.0 and not the newest tag: observed on 2026-11-28, localstack/localstack:2026.11.1 (the current "stable")
+# quits at start-up unless LOCALSTACK_AUTH_TOKEN is set. 4.14.0 (built 2026-02-26) is the last 4.x release found on
+# Docker Hub and started without any token. It is old; revisit if a token-free current release appears.
+#
+# docker compose was not installed on the dev machine (installing it needs sudo), so the same container was started
+# with `docker run` using these same settings: see infra/README.md.
+services:
+  localstack:
+    image: localstack/localstack:4.14.0
+    container_name: intentguard-localstack
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      SERVICES: "ec2,s3,iam,sts"
+      # No credentials or tokens here. The Terraform child gets the fake test/test pair from intentguard.target.
