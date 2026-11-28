@@ -439,3 +439,57 @@ def test_the_evidence_comes_from_the_approval_records_and_the_audit_trail_only(h
     ev = evidence_for(harness, store, "benign_sg_port")
     assert [(r.state.value, r.approver.user_name, r.decided_by) for r in ev.approvals] == [("approved", "ravi", "ravi")]
     assert ev.requested_for.user_name == ev.opened_by.user_name == "anita" and ev.requested_for_manager.user_name == "ravi"
+
+
+# ----- A catalog variable changed after approval (verdict level, through the collect path) -----
+
+
+def test_variable_tamper_by_the_requester_after_approval_fails_with_post_approval_change(harness, store):
+    """The requester edits the port from 443 to 22 after the manager approved. The intent and its hash are untouched,
+    so only the post-approval rule can see it. Collected exactly as in production, then verified."""
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).passed  # before the edit: clean
+    harness.inject_variable_change(ref, name="port", value="22", at=harness.decided_at(ref) + LATER, by="anita")
+    evidence = evidence_for(harness, store, "benign_sg_port", intent=False)
+    assert [(e.kind, e.table, e.field, e.by) for e in evidence.events] == [(ChangeKind.VARIABLE, "sc_item_option", "port", "anita")]
+    verdict = verify_approval(evidence)
+    assert verdict.passed is False and verdict.reasons == (R.POST_APPROVAL_CHANGE,)
+    assert harness.source.get_ticket(ref).variables["port"] == "22"  # the edit is real: the ticket now says port 22
+
+
+@pytest.mark.parametrize("who", ["approver", "system", "agent"])
+def test_variable_tamper_is_blocking_whoever_makes_it(harness, store, who):
+    """A VARIABLE event is never bookkeeping and never the agent's own write: nobody's edit is excused."""
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    actor = {"approver": "ravi", "system": "system", "agent": harness.agent_user}[who]
+    harness.inject_variable_change(ref, name="port", value="22", at=harness.decided_at(ref) + LATER, by=actor)
+    verdict = verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False))
+    assert verdict.reasons == (R.POST_APPROVAL_CHANGE,)
+
+
+def test_variable_tamper_in_the_decision_second_counts_as_after(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    harness.inject_variable_change(ref, name="source_ip_range", value="0.0.0.0/0", at=harness.decided_at(ref), by="anita")
+    verdict = verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False))
+    assert verdict.reasons == (R.POST_APPROVAL_CHANGE,)
+
+
+def test_variable_tamper_reaches_the_verdict_for_a_ticket_that_is_not_bound_yet_and_stops_binding(harness, store):
+    ref = harness.scenario("benign_sg_port")
+    harness.inject_variable_change(ref, name="port", value="22", at=harness.decided_at(ref) + LATER, by="anita")
+    evidence = evidence_for(harness, store, "benign_sg_port")
+    assert verify_approval(evidence).reasons == (R.NO_BINDING, R.POST_APPROVAL_CHANGE)
+    with pytest.raises(BindingRefused) as caught:
+        store.bind(evidence, NOW)
+    assert caught.value.reasons == (R.POST_APPROVAL_CHANGE,) and store.get(ref.sys_id) is None
+
+
+def test_a_variable_changed_before_the_decision_is_not_a_post_approval_change(harness, store):
+    """Documents the boundary: only a change AT or AFTER the decision counts; the variables are not part of the bound intent."""
+    ref = harness.scenario("benign_sg_port")
+    harness.inject_variable_change(ref, name="port", value="22", at=harness.decided_at(ref) - timedelta(minutes=5), by="anita")
+    store.bind(evidence_for(harness, store, "benign_sg_port"), NOW)
+    assert verify_approval(evidence_for(harness, store, "benign_sg_port", intent=False)).passed
