@@ -1,6 +1,6 @@
 # Working rules
 
-1. **Commit gate.** Run pytest with no pipe and nothing after it (no tail, grep or tee). Commit only if pytest's own exit code is 0. PowerShell form: `.venv\Scripts\python -m pytest -q; if ($LASTEXITCODE -eq 0) { git commit ... } else { "tests failed, not committing" }`
+1. **Commit gate.** Run pytest with no pipe and nothing after it (no tail, grep or tee). Commit only if pytest's own exit code is 0. PowerShell form: `.venv\Scripts\python -m pytest -q; if ($LASTEXITCODE -eq 0) { git commit ... } else { "tests failed, not committing" }` Bash form: `.venv/bin/python -m pytest -q; code=$?; if [ $code -eq 0 ]; then git commit ...; else echo "tests failed, not committing"; fi`
 2. **Verifier isolation.** Nothing under `intentguard/verifier/` may import `Ticket` or `UntrustedText` or read ticket free text. This is enforced by `tests/unit/test_verifier_isolation.py`.
 3. **Mutation checks.** Every new rule gets a deliberate-bug check: break the code the way the rule forbids, and a test must fail (CAUGHT). A MISSED mutation means the test is too weak: strengthen the test, not the mutation. The scripts live in `tools/mutation/`.
 4. **Claims discipline.** In code comments, documents and thesis text, state only what was tested. Label every claim "tested on fakes only", "observed on this instance (dev490885 PDI)" or "not yet run live". Never call the automation itself novel; cite prior art; use "to the best of our knowledge".
