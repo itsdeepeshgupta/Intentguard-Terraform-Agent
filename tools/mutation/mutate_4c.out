@@ -1,0 +1,20 @@
+CAUGHT drop the read-back after set_state
+CAUGHT drop the read-back after the hash write
+CAUGHT drop the read-back after the work note
+CAUGHT read-back never compares
+CAUGHT drop the transition check
+CAUGHT write with the evidence account
+CAUGHT allow-list widened to the intent
+CAUGHT allow-list widened to comments and the note sent as a comment
+CAUGHT work note written as a customer-visible comment
+CAUGHT record gate not called
+CAUGHT write path reads ticket text
+CAUGHT state field not written
+CAUGHT hash not validated
+CAUGHT widen the transport guard to comments
+CAUGHT widen the transport guard to the assignment group
+CAUGHT record gate in the live tool disabled
+CAUGHT set-state skips the ownership check
+CAUGHT set-state writes during a dry run
+CAUGHT set-state skips its own transition check
+missed: []

@@ -1,0 +1,20 @@
+CAUGHT propose_intent: drop the decided-approval refusal
+CAUGHT propose_intent: a rejected approval no longer counts as decided
+CAUGHT propose_intent: unrecognised approval state accepted
+CAUGHT propose_intent: drop the read-back
+CAUGHT propose_intent: any allowed set accepted by the write function
+CAUGHT propose_intent: the agent-field write path may now write the intent
+CAUGHT propose_intent: an intent for another ticket is accepted
+CAUGHT propose_intent: a non-Intent is accepted
+CAUGHT propose_intent: the length of the field is not checked
+CAUGHT propose_intent: decision read with the evidence account
+CAUGHT propose_intent: written with the evidence account
+CAUGHT propose_intent: the Mock forgets the decided-approval refusal
+CAUGHT propose_intent: the live tool writes the intent itself instead of using the adapter
+CAUGHT note: the text includes ticket text
+CAUGHT note: the fixed wording changes
+CAUGHT note: posted as a customer-visible comment
+CAUGHT note: writes during a dry run
+CAUGHT note: skips the ownership check
+CAUGHT note: accepts text from the command line
+missed: []

@@ -1,0 +1,29 @@
+CAUGHT INTENT_REWRITTEN: the check is not run
+CAUGHT INTENT_REWRITTEN: zero writes with an intent present is accepted
+CAUGHT INTENT_REWRITTEN: zero writes and no intent is flagged too
+CAUGHT INTENT_REWRITTEN: a single write by someone else is accepted
+CAUGHT INTENT_REWRITTEN: two or more writes are accepted
+CAUGHT INTENT_REWRITTEN: the writer is compared case-insensitively
+CAUGHT INTENT_REWRITTEN: the table is not checked
+CAUGHT INTENT_REWRITTEN: the kind is not checked
+CAUGHT INTENT_REWRITTEN: any field of the ticket counts
+CAUGHT INTENT_REWRITTEN: counted from the window since the decision, not the whole history
+CAUGHT INTENT_REWRITTEN: writes in the window are not counted (timestamps matter)
+CAUGHT INTENT_REWRITTEN: binding no longer requires it to be absent
+CAUGHT collector: the history starts at the decision, not at creation
+CAUGHT collector: the history is left empty
+CAUGHT collector: the window is not cut from the history
+CAUGHT propose_intent (Mock): a non-empty field is not refused
+CAUGHT propose_intent (Mock): an existing approval record is not refused
+CAUGHT propose_intent (Mock): only a decided approval is refused
+CAUGHT propose_intent (Mock): a blank field counts as written
+CAUGHT propose_intent (adapter): a non-empty field is not refused
+CAUGHT propose_intent (adapter): an existing approval record is not refused
+CAUGHT propose_intent (adapter): only a decided approval is refused
+CAUGHT propose_intent (adapter): the field is never read
+CAUGHT propose_intent (adapter): a blank field counts as written
+CAUGHT propose_intent (adapter): the approvals are read with the evidence account
+CAUGHT live propose: the early check of the field is gone
+MISSED live propose: the early check of the approvals is gone
+CAUGHT live propose: the adapter's refusal is not reported as a refusal
+missed: ['live propose: the early check of the approvals is gone']

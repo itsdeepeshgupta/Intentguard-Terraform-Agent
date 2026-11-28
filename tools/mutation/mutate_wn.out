@@ -1,0 +1,19 @@
+CAUGHT drop the actor condition (anyone's agent-owned field is excluded)
+CAUGHT drop the table condition (the field name alone is enough)
+CAUGHT allow any field on the agent
+CAUGHT drop the kind condition (any kind with an agent-owned field name)
+CAUGHT the new exclusion removed again
+CAUGHT the exclusion widened to the intent
+CAUGHT the agent matched case-insensitively
+CAUGHT the agent's journal entry no longer excluded
+CAUGHT a work note by anyone is excluded as a journal entry
+CAUGHT the allow-list grew by work_notes for system
+CAUGHT the Mock forgets the audit event of a work note
+CAUGHT the fake forgets the audit row of a work note
+CAUGHT smoke: a rejection is treated as no decision
+CAUGHT smoke: the rejected message is the old wording
+CAUGHT smoke: the rejected message leaves out the approver
+CAUGHT smoke: only the first rejected record is reported
+CAUGHT smoke: the blocking section still counts events after a rejection
+MISSED smoke: an approved record next to a rejected one wins
+missed: ['smoke: an approved record next to a rejected one wins']

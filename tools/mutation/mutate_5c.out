@@ -1,0 +1,20 @@
+CAUGHT a plain verify opens the writable store (creates the file)
+CAUGHT --bind does not vet the ticket
+CAUGHT the store is opened before the ticket is vetted
+CAUGHT the clock is read inside the library call, not at the boundary
+CAUGHT a plain verify always exits 0
+CAUGHT main always exits 0
+CAUGHT the verdict is not repeated after binding
+CAUGHT the verdict always says PASS
+CAUGHT the reason codes are not printed
+CAUGHT the intent body is printed
+CAUGHT the current hash is taken from the binding, not recomputed
+CAUGHT a refused bind exits 0
+CAUGHT a bind conflict exits 0
+CAUGHT the agent name given to the evidence is empty
+CAUGHT a store error is not reported
+CAUGHT the read-only store opens the file read-write
+CAUGHT the read-only store creates a missing database
+CAUGHT the read-only store does not check the schema
+CAUGHT get skips the id check
+missed: []

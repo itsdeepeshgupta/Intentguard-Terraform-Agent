@@ -1,0 +1,44 @@
+CAUGHT reason NO_APPROVAL: the check removed
+CAUGHT reason MULTIPLE_APPROVALS: the check removed
+CAUGHT reason APPROVAL_NOT_APPROVED: the check removed
+CAUGHT reason APPROVER_NOT_MANAGER: the check removed
+CAUGHT reason APPROVER_IS_REQUESTER: the check removed
+CAUGHT reason REQUESTER_NOT_REQUESTED_FOR: the check removed
+CAUGHT reason DELEGATED: the check removed
+CAUGHT reason DECISION_TIME_UNKNOWN: the check removed
+CAUGHT reason NO_INTENT: the check removed
+CAUGHT reason INTENT_INVALID: the check removed
+CAUGHT reason INTENT_WRONG_TICKET: the check removed
+CAUGHT reason NO_BINDING: the check removed
+CAUGHT reason HASH_MISMATCH: the check removed
+CAUGHT reason BINDING_MISMATCH: the check removed
+CAUGHT reason POST_APPROVAL_CHANGE: the check removed
+CAUGHT only the first approval record is checked
+CAUGHT the window ignores the bound decision time
+CAUGHT the window starts at the latest decision, not the earliest
+CAUGHT the decision time is compared to the microsecond
+CAUGHT the bound approver is not compared
+CAUGHT the bound hash is not compared
+CAUGHT the agent's own writes are not recognised
+CAUGHT the approver of record is not passed on
+CAUGHT a rejection is not treated as a decision
+CAUGHT reasons not kept in the fixed order
+CAUGHT the intent's ticket is trusted without comparison
+CAUGHT the on-ticket hash is not the point: the current hash is not recomputed
+CAUGHT the collector reads changes from the latest decision only
+CAUGHT the collector forgets the bound decision time
+CAUGHT the collector drops the intent text
+CAUGHT the collector ignores the binding store
+CAUGHT the update trigger does nothing
+CAUGHT the delete trigger does nothing
+CAUGHT the replace guard never fires
+CAUGHT the schema is not checked
+CAUGHT bind does not refuse on failing checks
+CAUGHT bind no longer requires 'no post-approval change'
+CAUGHT a conflicting hash is silently accepted as a no-op
+CAUGHT the same hash is treated as a conflict
+CAUGHT the bound-at time is read from the wall clock
+CAUGHT a naive time is accepted
+CAUGHT get does not check the id
+CAUGHT the CHECK on the hash is removed
+missed: []
