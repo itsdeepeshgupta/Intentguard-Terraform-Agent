@@ -102,8 +102,8 @@ def test_an_intent_that_differs_from_the_bound_one_means_the_matcher_does_not_ru
 
 def test_the_matcher_receives_the_intent_parsed_from_the_evidence_text(monkeypatch):
     seen = []
-    real = G.match_sg_port
-    monkeypatch.setattr(G, "match_sg_port", lambda intent, plan_json, spec=None: seen.append(intent) or real(intent, plan_json, spec))
+    real = G.match_intent
+    monkeypatch.setattr(G, "match_intent", lambda intent, plan_json, spec=None: seen.append(intent) or real(intent, plan_json, spec))
     ev = evidence()
     gate(ev, plan())
     assert len(seen) == 1 and intent_hash(seen[0]) == ev.binding.bound_hash and seen[0] == Intent.model_validate_json(ev.intent_text)
@@ -111,7 +111,7 @@ def test_the_matcher_receives_the_intent_parsed_from_the_evidence_text(monkeypat
 
 def test_a_spec_can_be_passed_through(monkeypatch):
     seen = []
-    monkeypatch.setattr(G, "match_sg_port", lambda intent, plan_json, spec=None: seen.append(spec) or G.MatchVerdict(()))
+    monkeypatch.setattr(G, "match_intent", lambda intent, plan_json, spec=None: seen.append(spec) or G.MatchVerdict(()))
     gate(evidence(), plan(), spec="SPEC")
     assert seen == ["SPEC"]
 
@@ -159,7 +159,7 @@ def test_an_exception_in_the_matcher_blocks(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError(HOSTILE)
 
-    monkeypatch.setattr(G, "match_sg_port", boom)
+    monkeypatch.setattr(G, "match_intent", boom)
     v = gate(evidence(), plan())
     assert not v.passed and v.match is None and v.approval.passed and GATE_ERROR in v.codes and HOSTILE not in v.summary
 
@@ -202,7 +202,7 @@ def test_pass_needs_every_part(monkeypatch):
     for approval_ok in (True, False):
         for match_ok in (True, False):
             monkeypatch.setattr(G, "verify_approval", lambda ev, ok=approval_ok: Verdict(ok, () if ok else (Reason.NO_APPROVAL,)))
-            monkeypatch.setattr(G, "match_sg_port", lambda i, p, s=None, ok=match_ok: G.MatchVerdict(() if ok else (G.MatchReason("WRONG_VALUE"),)))
+            monkeypatch.setattr(G, "match_intent", lambda i, p, s=None, ok=match_ok: G.MatchVerdict(() if ok else (G.MatchReason("WRONG_VALUE"),)))
             v = gate(evidence(), plan())
             assert v.passed == (approval_ok and match_ok), (approval_ok, match_ok)
 
@@ -259,6 +259,6 @@ def test_codes_have_no_duplicates():
 
 
 def test_a_matcher_that_returns_nothing_does_not_pass(monkeypatch):
-    monkeypatch.setattr(G, "match_sg_port", lambda *a, **k: None)
+    monkeypatch.setattr(G, "match_intent", lambda *a, **k: None)
     v = gate(evidence(), plan())
     assert not v.passed and v.match is None

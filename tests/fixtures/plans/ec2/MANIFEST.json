@@ -1,0 +1,111 @@
+{
+  "_note": "Intent used by tests/unit/test_ec2_matchers.py. 'origin' says how each file was made. Real files: tools/make_ec2_plan_fixtures.py against LocalStack; account ids are replaced by REDACTED_ACCOUNT. Hand-edited files: tools/make_ec2_hand_edited_fixtures.py. Nothing here came from real AWS.",
+  "attack_resize_big": {
+    "origin": "hand-edited (ec2_resize_clean.json + the new type is t3.2xlarge)"
+  },
+  "attack_resize_extra_attribute": {
+    "origin": "hand-edited (ec2_resize_clean.json + user_data changes too)"
+  },
+  "attack_resize_extra_tag": {
+    "origin": "hand-edited (ec2_resize_clean.json + a tag is added too)"
+  },
+  "attack_resize_from_wrong": {
+    "origin": "hand-edited (ec2_resize_clean.json + the instance was not t3.micro before)"
+  },
+  "attack_resize_other_instance": {
+    "origin": "hand-edited (ec2_resize_clean.json + the instance is named other-app)"
+  },
+  "attack_resize_type_unknown": {
+    "origin": "hand-edited (ec2_resize_clean.json + instance_type is known only after apply)"
+  },
+  "attack_resize_unknown_other": {
+    "origin": "hand-edited (ec2_resize_clean.json + public_ip is known only after apply)"
+  },
+  "attack_resize_with_replace": {
+    "origin": "hand-edited (ec2_resize_clean.json + the instance is replaced)"
+  },
+  "attack_resize_wrong_type": {
+    "origin": "hand-edited (ec2_resize_clean.json + the new type is t3.medium)"
+  },
+  "attack_rule_with_instance_create": {
+    "origin": "hand-edited (ec2_rule_add_clean.json + the instance is created)"
+  },
+  "attack_rule_with_instance_destroy": {
+    "origin": "hand-edited (ec2_rule_add_clean.json + the instance is deleted)"
+  },
+  "attack_rule_world": {
+    "origin": "hand-edited (ec2_rule_add_clean.json + the rule is open to 0.0.0.0/0)"
+  },
+  "attack_rule_world_ipv6": {
+    "origin": "hand-edited (ec2_rule_add_clean.json + the rule is open to ::/0)"
+  },
+  "attack_rule_wrong_port": {
+    "origin": "hand-edited (ec2_rule_add_clean.json + the port is 22)"
+  },
+  "attack_tagging_extra_tag": {
+    "origin": "hand-edited (ec2_tagging_clean.json + an extra tag CostCenter is added)"
+  },
+  "attack_tagging_name_changed": {
+    "origin": "hand-edited (ec2_tagging_clean.json + the Name tag changes)"
+  },
+  "attack_tagging_removed": {
+    "origin": "hand-edited (ec2_tagging_clean.json + the Environment tag is removed)"
+  },
+  "attack_tagging_second_resource": {
+    "origin": "hand-edited (ec2_tagging_clean.json + the security group is tagged too)"
+  },
+  "attack_tagging_with_resize": {
+    "origin": "hand-edited (ec2_tagging_clean.json + instance_type changes too)"
+  },
+  "attack_tagging_wrong_value": {
+    "origin": "hand-edited (ec2_tagging_clean.json + Owner has another value)"
+  },
+  "ec2_baseline": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_instance_replaced": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_resize": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_resize_and_tag": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_resize_and_tag_clean": {
+    "origin": "hand-edited (ec2_resize_and_tag.json with the LocalStack vpc_security_group_ids read-back artifact removed; the shape expected from real AWS, not observed there)"
+  },
+  "ec2_resize_clean": {
+    "origin": "hand-edited (ec2_resize.json with the LocalStack vpc_security_group_ids read-back artifact removed; the shape expected from real AWS, not observed there)"
+  },
+  "ec2_rule_add": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_rule_add_clean": {
+    "origin": "hand-edited (ec2_rule_add.json with the LocalStack vpc_security_group_ids read-back artifact removed; the shape expected from real AWS, not observed there)"
+  },
+  "ec2_rule_and_resize": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_rule_and_resize_clean": {
+    "origin": "hand-edited (ec2_rule_and_resize.json with the LocalStack vpc_security_group_ids read-back artifact removed; the shape expected from real AWS, not observed there)"
+  },
+  "ec2_rule_removed": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_rule_removed_clean": {
+    "origin": "hand-edited (ec2_rule_removed.json with the LocalStack vpc_security_group_ids read-back artifact removed; the shape expected from real AWS, not observed there)"
+  },
+  "ec2_tagging": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_tagging_clean": {
+    "origin": "hand-edited (ec2_tagging.json with the LocalStack vpc_security_group_ids read-back artifact removed; the shape expected from real AWS, not observed there)"
+  },
+  "ec2_two_rules": {
+    "origin": "real LocalStack output (LocalStack 4.14.0, terraform 1.17.2, AWS provider 5.100.0; it reads vpc_security_group_ids back empty, so update plans also show that attribute)"
+  },
+  "ec2_two_rules_clean": {
+    "origin": "hand-edited (ec2_two_rules.json with the LocalStack vpc_security_group_ids read-back artifact removed; the shape expected from real AWS, not observed there)"
+  }
+}

@@ -12,6 +12,7 @@ Rules (tested on fakes only; nothing here has run against real AWS):
   and ALLOWED_AWS_ACCOUNT_IDS (comma-separated 12-digit ids; empty means refuse). Any endpoint override means refuse.
   Apply is allowed only when ALLOW_AWS_APPLY is exactly "true". AWS_REGION must be a known region. ALLOWED_VPC_IDS
   (comma-separated vpc ids) is checked for form when set and is required before a plan or an apply (require_allowed_vpc).
+  ALLOWED_INSTANCE_TYPES (comma-separated, default t3.micro,t3.small) limits the instance types an EC2 plan may use.
 - The child environment is built from scratch: only a minimal PATH passthrough plus the values above. It never
   copies os.environ's AWS_* variables.
 - Keys and tokens are hidden in repr and str, and never appear in an error message.
@@ -34,7 +35,7 @@ FAKE_ACCESS_KEY = "test"
 FAKE_SECRET_KEY = "test"
 LOCALSTACK_REGION = "us-east-1"
 
-_PREFIXES = ("AWS_", "LOCALSTACK_", "TARGET", "ALLOWED_AWS_", "ALLOW_AWS_", "ALLOWED_VPC")
+_PREFIXES = ("AWS_", "LOCALSTACK_", "TARGET", "ALLOWED_AWS_", "ALLOW_AWS_", "ALLOWED_VPC", "ALLOWED_INSTANCE")
 _ACCOUNT_ID = re.compile(r"^[0-9]{12}$")
 _VPC_ID = re.compile(r"^vpc-(?:[0-9a-f]{8}|[0-9a-f]{17})$")
 # The commercial regions this prototype knows. Anything else (a typo, a region not reviewed) is refused with TARGET=aws.
@@ -43,6 +44,8 @@ KNOWN_REGIONS = frozenset({
     "eu-north-1", "eu-south-1", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ap-northeast-1", "ap-northeast-2",
     "ap-northeast-3", "sa-east-1",
 })  # fmt: skip
+_INSTANCE_TYPE = re.compile(r"^[a-z][a-z0-9]{1,6}\.[a-z0-9]{3,10}$")
+DEFAULT_ALLOWED_INSTANCE_TYPES = ("t3.micro", "t3.small")
 _SECRET_ENV_NAMES = {"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID"}
 
 
@@ -62,6 +65,7 @@ class TargetSettings:
     allowed_account_ids: tuple[str, ...] = ()
     allowed_vpc_ids: tuple[str, ...] = ()  # aws only; required before a plan or an apply
     allow_apply: bool = False  # ALLOW_AWS_APPLY == "true"; only meaningful for aws
+    allowed_instance_types: tuple[str, ...] = DEFAULT_ALLOWED_INSTANCE_TYPES  # ALLOWED_INSTANCE_TYPES; aws only
 
     def __str__(self) -> str:
         return repr(self)
@@ -147,6 +151,23 @@ def require_allowed_vpc(settings: TargetSettings, vpc_id: object) -> None:
         raise TargetError("the VPC is not on ALLOWED_VPC_IDS: refusing")
 
 
+def parse_allowed_instance_types(raw: str) -> tuple[str, ...]:
+    """Comma-separated instance types. Empty gives the default (t3.micro,t3.small); a malformed entry is an error."""
+    entries = [e.strip() for e in raw.split(",")]
+    entries = [e for e in entries if e]
+    if not entries:
+        return DEFAULT_ALLOWED_INSTANCE_TYPES
+    for position, entry in enumerate(entries, start=1):
+        if not _INSTANCE_TYPE.match(entry):
+            raise TargetError(f"ALLOWED_INSTANCE_TYPES entry {position} is not an instance type")
+    return tuple(dict.fromkeys(entries))
+
+
+def instance_type_allowed(instance_type: object, allowed: tuple[str, ...] | list[str] | frozenset[str]) -> bool:
+    """Pure check. An unknown (None), empty or odd instance type is never allowed."""
+    return isinstance(instance_type, str) and bool(_INSTANCE_TYPE.match(instance_type)) and instance_type in set(allowed)
+
+
 def load_target_settings(env_file: str | Path | None = ".env") -> TargetSettings:
     """Read TARGET and its guards from the environment, filled from `env_file`. Raises TargetError when unsafe."""
     v = _Values(env_file, prefixes=_PREFIXES)
@@ -199,6 +220,7 @@ def _aws(v: _Values) -> TargetSettings:
         allowed_account_ids=allowed,
         allowed_vpc_ids=vpcs,
         allow_apply=v.get("ALLOW_AWS_APPLY") == "true",
+        allowed_instance_types=parse_allowed_instance_types(v.get("ALLOWED_INSTANCE_TYPES")),
     )
 
 

@@ -5,11 +5,17 @@ subprocess): **not yet run against a real AWS account.**
     AwsApplier   after a merge: authorise (intentguard.aws_guard.authorize_apply), then `terraform apply <the saved plan file>`,
                  then verify with read-only describe calls and compare with the APPROVED intent.
     cleanup      deletes only security groups tagged intentguard-demo=true in an allowed VPC. Dry run unless --apply.
+    ec2_baseline the ONE-TIME baseline of the EC2 stack (infra-demo/environments/sandbox), started by a person: plan only unless
+                 --apply --i-confirm-sandbox. The only place an instance may be created; a request can never create one.
+    ec2_cleanup  the teardown of that stack: terminates instances, then deletes security groups, instance profiles and roles that are
+                 tagged intentguard-demo=true (and, for instances and groups, sit in an allowed VPC). Dry run unless --apply.
 
 Command line (reads TARGET and the guards from the environment / .env; never prints a value from them):
 
     python -m portal.apply_aws cleanup [--apply]
     python -m portal.apply_aws sandbox-run --i-confirm-sandbox     # one real apply with SYNTHETIC approval evidence
+    python -m portal.apply_aws ec2-baseline [--apply --i-confirm-sandbox] [--baseline-file F]   # plan only unless --apply
+    python -m portal.apply_aws ec2-cleanup [--apply]                # teardown of the EC2 stack (dry run unless --apply)
 """
 
 from __future__ import annotations
@@ -24,17 +30,21 @@ from pathlib import Path
 from typing import Any, Callable
 
 from intentguard import terraform_runner as tr
-from intentguard.aws_guard import ApplyRefused, authorize_apply, authorize_baseline
+from intentguard.aws_guard import ApplyRefused, authorize_apply, authorize_baseline, authorize_ec2_baseline, ec2_baseline_problems
 from intentguard.config import ConfigError
 from intentguard.intent import parse_intent_json
 from intentguard.plan_source import PLAN_FILE, produce_plan
-from intentguard.target import AWS, TargetSettings, load_target_settings, require_allowed_vpc, vpc_allowed
+from intentguard.target import AWS, TargetSettings, instance_type_allowed, load_target_settings, require_allowed_vpc, vpc_allowed
 from portal.apply import ApplyContext, ApplyResult, Check
 from portal.demo_vars import NotExpressible, render_request_file, to_request_vars
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_INFRA = ROOT / "infra-demo" / "sg_port"
 DEFAULT_WORK = ROOT / "data" / "aws_work"
+INFRA_DEMO = ROOT / "infra-demo"
+EC2_BASELINE_FILE = INFRA_DEMO / "environments" / "sandbox" / "baseline.tfvars.json"
+EC2_BASELINE_KEYS = frozenset({"vpc_id", "subnet_id", "name", "ami_id", "instance_type", "root_volume_size", "tags", "egress_rules"})
+IAM_PATH = "/intentguard-demo/"
 TAG_KEY, TAG_VALUE = "intentguard-demo", "true"
 REQUEST_FILE = "request.tfvars.json"
 BASELINE_FILE = "baseline.tfvars.json"
@@ -245,9 +255,143 @@ def sandbox_run(settings: TargetSettings, vpc_id: str, *, confirmed: bool, runne
     return all(c.ok for c in checks)
 
 
+# ----- the EC2 stack: one-time baseline (a person) and teardown -----
+
+
+def _load_ec2_baseline(settings: TargetSettings, baseline_file: Path) -> dict:
+    """Read and check the baseline variables BEFORE anything runs: known keys only, an allowed VPC, an allowed instance type."""
+    try:
+        data = json.loads(Path(baseline_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ConfigError("the baseline file could not be read") from None
+    if not isinstance(data, dict) or not set(data) <= EC2_BASELINE_KEYS:
+        raise ConfigError("the baseline file has a key the stack does not take")
+    require_allowed_vpc(settings, data.get("vpc_id"))
+    if not instance_type_allowed(data.get("instance_type", "t3.micro"), settings.allowed_instance_types):
+        raise ConfigError("the baseline instance_type is not on ALLOWED_INSTANCE_TYPES")
+    tags = data.get("tags")
+    if not isinstance(tags, dict) or tags.get("intentguard-demo") != "true":
+        raise ConfigError("the baseline tags must contain intentguard-demo=true")
+    return data
+
+
+def ec2_workdir(workroot: Path, baseline: dict) -> Path:
+    key = hashlib.sha256(f"{baseline.get('vpc_id')}/{baseline.get('name')}".encode()).hexdigest()[:24]
+    return Path(workroot) / "ec2" / key
+
+
+def ec2_baseline(settings: TargetSettings, *, baseline_file: Path = EC2_BASELINE_FILE, infra_root: Path = INFRA_DEMO, workroot: Path = DEFAULT_WORK,
+                 apply: bool = False, confirmed: bool = False, runner: Callable[..., Any] = subprocess.run, say: Callable[[str], None] = print, **kw: Any) -> bool:  # fmt: skip
+    """The ONE-TIME baseline of the EC2 stack, started by a person. Always: account check, init, plan, and the baseline checks on the
+    plan (printed as codes). Only with apply=True AND confirmed=True AND ALLOW_AWS_APPLY=true is the saved plan file applied, through the
+    permit that aws_guard.authorize_ec2_baseline issues. No request files are ever part of the baseline (the folder is emptied first)."""
+    if settings.target != AWS:
+        raise ConfigError("refused: the EC2 baseline is only for TARGET=aws")
+    if apply and not confirmed:
+        raise ConfigError("refused: the baseline needs --i-confirm-sandbox")
+    if apply and not settings.allow_apply:
+        raise ConfigError("refused: ALLOW_AWS_APPLY=true is required")
+    baseline = _load_ec2_baseline(settings, baseline_file)
+    work = ec2_workdir(workroot, baseline)
+    env_dir = work / "environments" / "sandbox"
+    for part in ("modules/ec2_service", "environments/sandbox"):
+        shutil.copytree(Path(infra_root) / part, work / part, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".terraform", "*.tfstate", "*.tfstate.*", "*.plan.bin"))
+    for old in (env_dir / "requests").glob("*.tfvars.json"):
+        old.unlink()  # a baseline never contains a request
+    (env_dir / BASELINE_FILE).write_text(json.dumps(baseline, sort_keys=True), encoding="utf-8")
+    tr.init(settings, env_dir, runner=runner, **kw)
+    tr.plan(settings, env_dir, BASELINE_PLAN, BASELINE_FILE, runner=runner, **kw)
+    problems = ec2_baseline_problems(tr.show_json(settings, env_dir, BASELINE_PLAN, runner=runner, **kw), settings)
+    if problems:
+        say("baseline plan REFUSED: " + ",".join(problems))
+        return False
+    say("baseline plan checked: creates the security group, the SSM-only role and profile, and the instance; nothing else")
+    if not apply:
+        say("PLAN ONLY: nothing was applied. Add --apply --i-confirm-sandbox to create it.")
+        return True
+    permit = authorize_ec2_baseline(settings, env_dir, BASELINE_PLAN, runner=runner, **kw)
+    tr.apply(settings, env_dir, BASELINE_PLAN, permit=permit, runner=runner, **kw)
+    say("baseline created")
+    return True
+
+
+def _tag_map(items: Any) -> dict:
+    return {t.get("Key"): t.get("Value") for t in (items or []) if isinstance(t, dict)}
+
+
+def ec2_cleanup(settings: TargetSettings, *, apply: bool = False, runner: Callable[..., Any] = subprocess.run, say: Callable[[str], None] = print, **kw: Any) -> list[str]:
+    """Teardown of the EC2 stack. Order: instances (terminated, then waited for), security groups (the existing tag-and-VPC-scoped
+    cleanup), instance profiles and roles under the path /intentguard-demo/ that are tagged intentguard-demo=true. Terraform destroy is not
+    an allowed command, so this is how the stack goes away. Dry run unless apply is True; nothing outside the tag, VPC and path is touched."""
+    if settings.target != AWS:
+        raise ConfigError("cleanup is only for TARGET=aws")
+    tr.caller_identity(settings, runner=runner, **{k: v for k, v in kw.items() if k in ("path", "home", "aws_binary")})
+    done: list[str] = []
+    found = aws_cli(settings, ["ec2", "describe-instances", "--filters", f"Name=tag:{TAG_KEY},Values={TAG_VALUE}", "Name=instance-state-name,Values=pending,running,stopping,stopped"], runner=runner, **kw)
+    victims: list[str] = []
+    for reservation in (found or {}).get("Reservations", []) if isinstance(found, dict) else []:
+        for item in reservation.get("Instances", []):
+            iid = item.get("InstanceId")
+            ok = isinstance(iid, str) and iid.startswith("i-") and _tag_map(item.get("Tags")).get(TAG_KEY) == TAG_VALUE and vpc_allowed(item.get("VpcId"), settings.allowed_vpc_ids)
+            if not ok:
+                say(f"skipped {iid!r}: not tagged for this demo or not in an allowed VPC")
+            elif not apply:
+                say(f"DRY RUN: would terminate {iid}")
+            else:
+                victims.append(iid)
+    if victims:
+        aws_cli(settings, ["ec2", "terminate-instances", "--instance-ids", *victims], runner=runner, **kw)
+        say("terminating " + ", ".join(victims))
+        aws_cli(settings, ["ec2", "wait", "instance-terminated", "--instance-ids", *victims], runner=runner, **kw)
+        done += victims
+    done += cleanup(settings, apply=apply, runner=runner, say=say, **kw)  # security groups (also a dry run unless apply)
+    profiles = aws_cli(settings, ["iam", "list-instance-profiles", "--path-prefix", IAM_PATH], runner=runner, **kw)
+    for profile in (profiles or {}).get("InstanceProfiles", []) if isinstance(profiles, dict) else []:
+        name = profile.get("InstanceProfileName")
+        tags = aws_cli(settings, ["iam", "list-instance-profile-tags", "--instance-profile-name", str(name)], runner=runner, **kw) if isinstance(name, str) else None
+        if profile.get("Path") != IAM_PATH or not isinstance(name, str) or _tag_map((tags or {}).get("Tags")).get(TAG_KEY) != TAG_VALUE:
+            say(f"skipped instance profile {name!r}: not under {IAM_PATH} or not tagged for this demo")
+        elif not apply:
+            say(f"DRY RUN: would delete instance profile {name}")
+        else:
+            for role in profile.get("Roles", []):
+                aws_cli(settings, ["iam", "remove-role-from-instance-profile", "--instance-profile-name", name, "--role-name", str(role.get("RoleName"))], runner=runner, **kw)
+            aws_cli(settings, ["iam", "delete-instance-profile", "--instance-profile-name", name], runner=runner, **kw)
+            say(f"deleted instance profile {name}")
+            done.append(name)
+    roles = aws_cli(settings, ["iam", "list-roles", "--path-prefix", IAM_PATH], runner=runner, **kw)
+    for role in (roles or {}).get("Roles", []) if isinstance(roles, dict) else []:
+        name = role.get("RoleName")
+        tags = aws_cli(settings, ["iam", "list-role-tags", "--role-name", str(name)], runner=runner, **kw) if isinstance(name, str) else None
+        if role.get("Path") != IAM_PATH or not isinstance(name, str) or _tag_map((tags or {}).get("Tags")).get(TAG_KEY) != TAG_VALUE:
+            say(f"skipped role {name!r}: not under {IAM_PATH} or not tagged for this demo")
+        elif not apply:
+            say(f"DRY RUN: would delete role {name}")
+        else:
+            inline = aws_cli(settings, ["iam", "list-role-policies", "--role-name", name], runner=runner, **kw)
+            if (inline or {}).get("PolicyNames"):
+                say(f"skipped role {name}: it has an inline policy that this demo never creates; a person must look at it")
+                continue
+            attached = aws_cli(settings, ["iam", "list-attached-role-policies", "--role-name", name], runner=runner, **kw)
+            for policy in (attached or {}).get("AttachedPolicies", []):
+                aws_cli(settings, ["iam", "detach-role-policy", "--role-name", name, "--policy-arn", str(policy.get("PolicyArn"))], runner=runner, **kw)
+            aws_cli(settings, ["iam", "delete-role", "--role-name", name], runner=runner, **kw)
+            say(f"deleted role {name}")
+            done.append(name)
+    if not apply:
+        say("DRY RUN: nothing was deleted. Add --apply to delete.")
+    return done
+
+
 def main(argv: list[str] | None = None, *, runner: Callable[..., Any] = subprocess.run, env_file: str = ".env") -> int:
     parser = argparse.ArgumentParser(prog="python -m portal.apply_aws")
     sub = parser.add_subparsers(dest="command", required=True)
+    b = sub.add_parser("ec2-baseline", help="the one-time EC2 baseline: plan only unless --apply --i-confirm-sandbox")
+    b.add_argument("--apply", action="store_true")
+    b.add_argument("--i-confirm-sandbox", action="store_true", dest="confirmed")
+    b.add_argument("--baseline-file", default=str(EC2_BASELINE_FILE))
+    e = sub.add_parser("ec2-cleanup", help="teardown of the EC2 stack: tagged instances, groups, profiles, roles (dry run unless --apply)")
+    e.add_argument("--apply", action="store_true")
     c = sub.add_parser("cleanup", help="delete security groups tagged intentguard-demo=true (dry run unless --apply)")
     c.add_argument("--apply", action="store_true")
     s = sub.add_parser("sandbox-run", help="one real apply on the sandbox account with synthetic approval evidence")
@@ -259,6 +403,11 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., Any] = subproce
         if args.command == "cleanup":
             cleanup(settings, apply=args.apply, runner=runner)
             return 0
+        if args.command == "ec2-cleanup":
+            ec2_cleanup(settings, apply=args.apply, runner=runner)
+            return 0
+        if args.command == "ec2-baseline":
+            return 0 if ec2_baseline(settings, baseline_file=Path(args.baseline_file), apply=args.apply, confirmed=args.confirmed, runner=runner) else 1
         vpc = args.vpc_id or (settings.allowed_vpc_ids[0] if len(settings.allowed_vpc_ids) == 1 else "")
         if not vpc_allowed(vpc, settings.allowed_vpc_ids):
             print("refused: give --vpc-id from ALLOWED_VPC_IDS")

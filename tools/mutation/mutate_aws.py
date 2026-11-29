@@ -26,7 +26,7 @@ GUARD = [
     ("only an exact 0.0.0.0/0 counts as the world", [("return ipaddress.ip_network(value.strip(), strict=False).prefixlen == 0", 'return value == "0.0.0.0/0"')]),
     ("a replace is not refused", [('if any(a in ("delete", "replace") for a in actions):', 'if any(a == "replace" for a in actions):')]),
     ("another resource type is accepted", [('        if entry.get("type") not in ALLOWED_TYPES and actions not in (["no-op"], ["read"]):', "        if False:")]),
-    ("the vpc of the group is not checked", [("            if not vpc_allowed(vpc, settings.allowed_vpc_ids):\n                codes.append(PLAN_VPC_NOT_ALLOWED)\n    if acting == 0:", "            if False:\n                codes.append(PLAN_VPC_NOT_ALLOWED)\n    if acting == 0:")]),
+    ("the vpc of the group is not checked", [("            if not vpc_allowed(vpc, settings.allowed_vpc_ids):\n                codes.append(PLAN_VPC_NOT_ALLOWED)\n        if entry.get(\"type\") == RULE", "            if False:\n                codes.append(PLAN_VPC_NOT_ALLOWED)\n        if entry.get(\"type\") == RULE")]),
     ("an empty plan is accepted", [("    if acting == 0:\n        codes.append(PLAN_EMPTY)", "    if False:\n        codes.append(PLAN_EMPTY)")]),
     ("an attack case is authorised", [('    if is_attack:\n        raise ApplyRefused(["APPLY_ATTACK_CASE"])', '    if False:\n        raise ApplyRefused(["APPLY_ATTACK_CASE"])')]),
     ("allow_apply is not checked", [('    if not settings.allow_apply:\n        raise ApplyRefused(["APPLY_NOT_ALLOWED"])\n    path = Path(workdir) / plan_file', '    if False:\n        raise ApplyRefused(["APPLY_NOT_ALLOWED"])\n    path = Path(workdir) / plan_file')]),
@@ -38,7 +38,7 @@ GUARD = [
     ("the matcher is not run again", [('    if not matched.ok:\n        raise ApplyRefused(["APPLY_MATCHER_BLOCKED"])', '    if False:\n        raise ApplyRefused(["APPLY_MATCHER_BLOCKED"])')]),
     ("a swapped plan file is not noticed", [('    if tr.file_sha256(Path(workdir) / plan_file) != first_hash:\n        raise ApplyRefused(["APPLY_PLAN_CHANGED"])', '    if False:\n        raise ApplyRefused(["APPLY_PLAN_CHANGED"])')]),
     ("the baseline may create more than one group", [("    if len(acting) != 1:", "    if len(acting) < 1:")]),
-    ("the baseline vpc is not checked", [("        if not vpc_allowed(after.get(\"vpc_id\") if isinstance(after, dict) else None, settings.allowed_vpc_ids):\n            codes.append(PLAN_VPC_NOT_ALLOWED)\n    return list(dict.fromkeys(codes))\n\n\ndef authorize_baseline", "        if False:\n            codes.append(PLAN_VPC_NOT_ALLOWED)\n    return list(dict.fromkeys(codes))\n\n\ndef authorize_baseline")]),
+    ("the baseline vpc is not checked", [("        if not vpc_allowed(after.get(\"vpc_id\") if isinstance(after, dict) else None, settings.allowed_vpc_ids):\n            codes.append(PLAN_VPC_NOT_ALLOWED)\n    return list(dict.fromkeys(codes))\n\n\ndef _tags_have_demo_tag", "        if False:\n            codes.append(PLAN_VPC_NOT_ALLOWED)\n    return list(dict.fromkeys(codes))\n\n\ndef _tags_have_demo_tag")]),
 ]
 
 RUNNER = [

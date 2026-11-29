@@ -22,7 +22,8 @@ from typing import Any
 
 from intentguard.intent import Intent, intent_hash, parse_intent_json
 from intentguard.provenance import check_record
-from intentguard.matchers.sg_port import MatchVerdict, Reason as MatchReason, Spec, match_sg_port
+from intentguard.matchers.ec2_stack import match_intent
+from intentguard.matchers.sg_port import MatchVerdict, Reason as MatchReason, Spec
 from intentguard.verifier.approval import ApprovalEvidence, Reason as ApprovalReason, Verdict, verify_approval
 
 GATE_INTENT_MISMATCH = "GATE_INTENT_MISMATCH"  # the intent given to the matcher does not hash to the bound hash
@@ -140,7 +141,7 @@ def _gate(evidence, plan_json, spec, provenance, commit_sha, tfvars_bytes, requi
     match: MatchVerdict | None = None
     if intent is not None:
         try:
-            match = match_sg_port(intent, plan_json, spec)
+            match = match_intent(intent, plan_json, spec)
         except Exception:
             gate_codes.append(GATE_ERROR)
 

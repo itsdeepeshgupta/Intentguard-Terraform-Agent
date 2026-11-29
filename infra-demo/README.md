@@ -8,6 +8,7 @@ Terraform for the IntentGuard demo. Synthetic: no client data. **This folder is 
 | Path | What |
 |---|---|
 | `sg_port/main.tf` | One security group with one ingress rule. Variables: `vpc_id`, `name`, `port`, `protocol`, `cidr` (and `with_rule`, only for the baseline). Tags everything `intentguard-demo=true`. Refuses a `/0` network. |
+| `modules/ec2_service/`, `environments/sandbox/` | A fuller reference stack for one EC2 service (group with no inline rules, one resource per rule, instance with IMDSv2 and an encrypted disk, SSM-only role). Request files under `environments/sandbox/requests/` merge into one set. See `docs/EC2_STACK.md`. Not wired into the pull-request flow yet. |
 | `requests/` | One file per ticket: `requests/<TICKET>.tfvars.json`. The agent's pull request adds exactly this one file. |
 | `.github/workflows/intentguard-check.yml` | The required check `intentguard/check`: plan, then the gate. |
 

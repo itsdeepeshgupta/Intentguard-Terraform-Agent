@@ -126,7 +126,7 @@ def test_a_narrow_network_is_not_flagged(world):
 def test_an_unexpected_resource_type_is_refused(world):
     def add(plan):
         extra = copy.deepcopy(rule(plan))
-        extra["type"], extra["address"] = "aws_instance", "aws_instance.x"
+        extra["type"], extra["address"] = "aws_s3_bucket", "aws_s3_bucket.x"
         plan["resource_changes"].append(extra)
 
     assert G.PLAN_UNEXPECTED_TYPE in codes(mutated(world, add))

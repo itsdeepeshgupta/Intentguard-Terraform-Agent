@@ -147,7 +147,7 @@ def test_the_provenance_codes_are_part_of_the_unique_codes():
 
 def test_pass_needs_the_provenance_part_too(monkeypatch):
     monkeypatch.setattr(G, "verify_approval", lambda ev: Verdict(True, ()))
-    monkeypatch.setattr(G, "match_sg_port", lambda i, p, s=None: G.MatchVerdict(()))
+    monkeypatch.setattr(G, "match_intent", lambda i, p, s=None: G.MatchVerdict(()))
     monkeypatch.setattr(G, "check_record", lambda *a, **k: ["X"])
     assert not run().passed
     monkeypatch.setattr(G, "check_record", lambda *a, **k: [])

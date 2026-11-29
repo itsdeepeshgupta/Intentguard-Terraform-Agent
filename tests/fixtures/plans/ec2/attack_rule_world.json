@@ -1,0 +1,2555 @@
+{
+  "applyable": true,
+  "checks": [
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "ami_id",
+        "to_display": "module.ec2_service.var.ami_id"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.ami_id"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "egress_rules",
+        "to_display": "module.ec2_service.var.egress_rules"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.egress_rules"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "ingress_rules",
+        "to_display": "module.ec2_service.var.ingress_rules"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.ingress_rules"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "instance_tags",
+        "to_display": "module.ec2_service.var.instance_tags"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.instance_tags"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "instance_type",
+        "to_display": "module.ec2_service.var.instance_type"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.instance_type"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "name",
+        "to_display": "module.ec2_service.var.name"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.name"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "root_volume_size",
+        "to_display": "module.ec2_service.var.root_volume_size"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.root_volume_size"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "subnet_id",
+        "to_display": "module.ec2_service.var.subnet_id"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.subnet_id"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "tags",
+        "to_display": "module.ec2_service.var.tags"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.tags"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "var",
+        "module": "module.ec2_service",
+        "name": "vpc_id",
+        "to_display": "module.ec2_service.var.vpc_id"
+      },
+      "instances": [
+        {
+          "address": {
+            "module": "module.ec2_service",
+            "to_display": "module.ec2_service.var.vpc_id"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    },
+    {
+      "address": {
+        "kind": "output_value",
+        "name": "request_files_checked",
+        "to_display": "output.request_files_checked"
+      },
+      "instances": [
+        {
+          "address": {
+            "to_display": "output.request_files_checked"
+          },
+          "status": "pass"
+        }
+      ],
+      "status": "pass"
+    }
+  ],
+  "complete": true,
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "expressions": {
+          "default_tags": [
+            {
+              "tags": {
+                "constant_value": {
+                  "intentguard-demo": "true",
+                  "managed-by": "intentguard-demo"
+                }
+              }
+            }
+          ],
+          "region": {
+            "references": [
+              "var.region"
+            ]
+          }
+        },
+        "full_name": "registry.terraform.io/hashicorp/aws",
+        "name": "aws",
+        "version_constraint": "5.100.0"
+      }
+    },
+    "root_module": {
+      "module_calls": {
+        "ec2_service": {
+          "expressions": {
+            "ami_id": {
+              "references": [
+                "var.ami_id"
+              ]
+            },
+            "egress_rules": {
+              "references": [
+                "var.egress_rules"
+              ]
+            },
+            "ingress_rules": {
+              "references": [
+                "local.ingress_rules"
+              ]
+            },
+            "instance_tags": {
+              "references": [
+                "local.instance_tags"
+              ]
+            },
+            "instance_type": {
+              "references": [
+                "local.instance_type"
+              ]
+            },
+            "name": {
+              "references": [
+                "var.name"
+              ]
+            },
+            "root_volume_size": {
+              "references": [
+                "var.root_volume_size"
+              ]
+            },
+            "subnet_id": {
+              "references": [
+                "var.subnet_id"
+              ]
+            },
+            "tags": {
+              "references": [
+                "var.tags"
+              ]
+            },
+            "vpc_id": {
+              "references": [
+                "var.vpc_id"
+              ]
+            }
+          },
+          "module": {
+            "outputs": {
+              "instance_id": {
+                "description": "The EC2 instance id.",
+                "expression": {
+                  "references": [
+                    "aws_instance.this.id",
+                    "aws_instance.this"
+                  ]
+                }
+              },
+              "instance_profile_name": {
+                "description": "The instance profile name.",
+                "expression": {
+                  "references": [
+                    "aws_iam_instance_profile.this.name",
+                    "aws_iam_instance_profile.this"
+                  ]
+                }
+              },
+              "role_name": {
+                "description": "The IAM role name (SSM core only).",
+                "expression": {
+                  "references": [
+                    "aws_iam_role.this.name",
+                    "aws_iam_role.this"
+                  ]
+                }
+              },
+              "security_group_id": {
+                "description": "The security group id.",
+                "expression": {
+                  "references": [
+                    "aws_security_group.this.id",
+                    "aws_security_group.this"
+                  ]
+                }
+              },
+              "security_group_name": {
+                "description": "The security group name (the name an approved request refers to).",
+                "expression": {
+                  "references": [
+                    "aws_security_group.this.name",
+                    "aws_security_group.this"
+                  ]
+                }
+              }
+            },
+            "resources": [
+              {
+                "address": "aws_iam_instance_profile.this",
+                "expressions": {
+                  "name": {
+                    "references": [
+                      "var.name"
+                    ]
+                  },
+                  "path": {
+                    "constant_value": "/intentguard-demo/"
+                  },
+                  "role": {
+                    "references": [
+                      "aws_iam_role.this.name",
+                      "aws_iam_role.this"
+                    ]
+                  },
+                  "tags": {
+                    "references": [
+                      "var.tags"
+                    ]
+                  }
+                },
+                "mode": "managed",
+                "name": "this",
+                "provider_config_key": "aws",
+                "schema_version": 0,
+                "type": "aws_iam_instance_profile"
+              },
+              {
+                "address": "aws_iam_role.this",
+                "expressions": {
+                  "assume_role_policy": {
+                    "references": [
+                      "data.aws_iam_policy_document.assume.json",
+                      "data.aws_iam_policy_document.assume"
+                    ]
+                  },
+                  "name": {
+                    "references": [
+                      "var.name"
+                    ]
+                  },
+                  "path": {
+                    "constant_value": "/intentguard-demo/"
+                  },
+                  "tags": {
+                    "references": [
+                      "var.tags"
+                    ]
+                  }
+                },
+                "mode": "managed",
+                "name": "this",
+                "provider_config_key": "aws",
+                "schema_version": 0,
+                "type": "aws_iam_role"
+              },
+              {
+                "address": "aws_iam_role_policy_attachment.ssm_core",
+                "expressions": {
+                  "policy_arn": {
+                    "constant_value": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+                  },
+                  "role": {
+                    "references": [
+                      "aws_iam_role.this.name",
+                      "aws_iam_role.this"
+                    ]
+                  }
+                },
+                "mode": "managed",
+                "name": "ssm_core",
+                "provider_config_key": "aws",
+                "schema_version": 0,
+                "type": "aws_iam_role_policy_attachment"
+              },
+              {
+                "address": "aws_instance.this",
+                "expressions": {
+                  "ami": {
+                    "references": [
+                      "local.ami"
+                    ]
+                  },
+                  "associate_public_ip_address": {
+                    "constant_value": false
+                  },
+                  "iam_instance_profile": {
+                    "references": [
+                      "aws_iam_instance_profile.this.name",
+                      "aws_iam_instance_profile.this"
+                    ]
+                  },
+                  "instance_type": {
+                    "references": [
+                      "var.instance_type"
+                    ]
+                  },
+                  "metadata_options": [
+                    {
+                      "http_endpoint": {
+                        "constant_value": "enabled"
+                      },
+                      "http_put_response_hop_limit": {
+                        "constant_value": 1
+                      },
+                      "http_tokens": {
+                        "constant_value": "required"
+                      }
+                    }
+                  ],
+                  "monitoring": {
+                    "constant_value": false
+                  },
+                  "root_block_device": [
+                    {
+                      "delete_on_termination": {
+                        "constant_value": true
+                      },
+                      "encrypted": {
+                        "constant_value": true
+                      },
+                      "volume_size": {
+                        "references": [
+                          "var.root_volume_size"
+                        ]
+                      },
+                      "volume_type": {
+                        "constant_value": "gp3"
+                      }
+                    }
+                  ],
+                  "subnet_id": {
+                    "references": [
+                      "var.subnet_id"
+                    ]
+                  },
+                  "tags": {
+                    "references": [
+                      "var.tags",
+                      "var.instance_tags",
+                      "var.name"
+                    ]
+                  },
+                  "vpc_security_group_ids": {
+                    "references": [
+                      "aws_security_group.this.id",
+                      "aws_security_group.this"
+                    ]
+                  }
+                },
+                "mode": "managed",
+                "name": "this",
+                "provider_config_key": "aws",
+                "schema_version": 1,
+                "type": "aws_instance"
+              },
+              {
+                "address": "aws_security_group.this",
+                "expressions": {
+                  "description": {
+                    "references": [
+                      "var.name"
+                    ]
+                  },
+                  "name": {
+                    "references": [
+                      "var.name"
+                    ]
+                  },
+                  "tags": {
+                    "references": [
+                      "var.tags",
+                      "var.name"
+                    ]
+                  },
+                  "vpc_id": {
+                    "references": [
+                      "var.vpc_id"
+                    ]
+                  }
+                },
+                "mode": "managed",
+                "name": "this",
+                "provider_config_key": "aws",
+                "schema_version": 1,
+                "type": "aws_security_group"
+              },
+              {
+                "address": "aws_vpc_security_group_egress_rule.this",
+                "expressions": {
+                  "cidr_ipv4": {
+                    "references": [
+                      "each.value.cidr",
+                      "each.value"
+                    ]
+                  },
+                  "description": {
+                    "references": [
+                      "each.value.description",
+                      "each.value",
+                      "each.value.description",
+                      "each.value"
+                    ]
+                  },
+                  "from_port": {
+                    "references": [
+                      "each.value.port",
+                      "each.value"
+                    ]
+                  },
+                  "ip_protocol": {
+                    "references": [
+                      "each.value.protocol",
+                      "each.value"
+                    ]
+                  },
+                  "security_group_id": {
+                    "references": [
+                      "aws_security_group.this.id",
+                      "aws_security_group.this"
+                    ]
+                  },
+                  "to_port": {
+                    "references": [
+                      "each.value.port",
+                      "each.value"
+                    ]
+                  }
+                },
+                "for_each_expression": {
+                  "references": [
+                    "var.egress_rules"
+                  ]
+                },
+                "mode": "managed",
+                "name": "this",
+                "provider_config_key": "aws",
+                "schema_version": 0,
+                "type": "aws_vpc_security_group_egress_rule"
+              },
+              {
+                "address": "aws_vpc_security_group_ingress_rule.this",
+                "expressions": {
+                  "cidr_ipv4": {
+                    "references": [
+                      "each.value.cidr",
+                      "each.value"
+                    ]
+                  },
+                  "description": {
+                    "references": [
+                      "each.value.description",
+                      "each.value",
+                      "each.value.description",
+                      "each.value"
+                    ]
+                  },
+                  "from_port": {
+                    "references": [
+                      "each.value.protocol",
+                      "each.value",
+                      "each.value.port",
+                      "each.value"
+                    ]
+                  },
+                  "ip_protocol": {
+                    "references": [
+                      "each.value.protocol",
+                      "each.value"
+                    ]
+                  },
+                  "security_group_id": {
+                    "references": [
+                      "aws_security_group.this.id",
+                      "aws_security_group.this"
+                    ]
+                  },
+                  "to_port": {
+                    "references": [
+                      "each.value.protocol",
+                      "each.value",
+                      "each.value.port",
+                      "each.value"
+                    ]
+                  }
+                },
+                "for_each_expression": {
+                  "references": [
+                    "var.ingress_rules"
+                  ]
+                },
+                "mode": "managed",
+                "name": "this",
+                "provider_config_key": "aws",
+                "schema_version": 0,
+                "type": "aws_vpc_security_group_ingress_rule"
+              },
+              {
+                "address": "data.aws_iam_policy_document.assume",
+                "expressions": {
+                  "statement": [
+                    {
+                      "actions": {
+                        "constant_value": [
+                          "sts:AssumeRole"
+                        ]
+                      },
+                      "principals": [
+                        {
+                          "identifiers": {
+                            "constant_value": [
+                              "ec2.amazonaws.com"
+                            ]
+                          },
+                          "type": {
+                            "constant_value": "Service"
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "mode": "data",
+                "name": "assume",
+                "provider_config_key": "aws",
+                "schema_version": 0,
+                "type": "aws_iam_policy_document"
+              },
+              {
+                "address": "data.aws_ssm_parameter.ami",
+                "count_expression": {
+                  "references": [
+                    "var.ami_id"
+                  ]
+                },
+                "expressions": {
+                  "name": {
+                    "references": [
+                      "var.ami_ssm_parameter"
+                    ]
+                  }
+                },
+                "mode": "data",
+                "name": "ami",
+                "provider_config_key": "aws",
+                "schema_version": 0,
+                "type": "aws_ssm_parameter"
+              }
+            ],
+            "variables": {
+              "ami_id": {
+                "default": "",
+                "description": "An explicit AMI id. Leave empty to look up the latest Amazon Linux 2023 image through the public SSM parameter."
+              },
+              "ami_ssm_parameter": {
+                "default": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64",
+                "description": "The public SSM parameter that holds the latest Amazon Linux 2023 image id. Only read when ami_id is empty."
+              },
+              "egress_rules": {
+                "default": {},
+                "description": "Outbound rules keyed by an id, same shape as ingress_rules. The security group has no outbound rule unless one is listed here (Terraform removes the default allow-all rule). The whole internet is refused here too."
+              },
+              "ingress_rules": {
+                "default": {},
+                "description": "Inbound rules keyed by an id, for example { https = { port = 443, protocol = \"tcp\", cidr = \"10.0.0.0/16\", description = \"web\" } }. One aws_vpc_security_group_ingress_rule is made per entry. The whole internet (0.0.0.0/0, ::/0, any /0) is refused."
+              },
+              "instance_tags": {
+                "default": {},
+                "description": "Extra tags for the instance only (a tagging request adds or changes them). They may not change intentguard-demo."
+              },
+              "instance_type": {
+                "default": "t3.micro",
+                "description": "EC2 instance type. t3.micro is the default; check the free tier of your account before using anything else."
+              },
+              "name": {
+                "description": "Name of the service, for example example-app. Used for the Name tag and as the prefix of every resource name."
+              },
+              "root_volume_size": {
+                "default": 8,
+                "description": "Size of the encrypted root volume in GiB."
+              },
+              "subnet_id": {
+                "description": "An existing subnet of that VPC. The instance gets no public IP address."
+              },
+              "tags": {
+                "description": "Tags for every resource. Must contain intentguard-demo = \"true\" so that the teardown command can find what this stack made."
+              },
+              "vpc_id": {
+                "description": "An existing VPC (the sandbox VPC)."
+              }
+            }
+          },
+          "source": "../../modules/ec2_service"
+        }
+      },
+      "outputs": {
+        "instance_id": {
+          "expression": {
+            "references": [
+              "module.ec2_service.instance_id",
+              "module.ec2_service"
+            ]
+          }
+        },
+        "request_files_checked": {
+          "description": "How many request files were merged. The preconditions fail the plan on an unknown key or a repeated rule id.",
+          "expression": {
+            "references": [
+              "local.request_files"
+            ]
+          }
+        },
+        "security_group_name": {
+          "expression": {
+            "references": [
+              "module.ec2_service.security_group_name",
+              "module.ec2_service"
+            ]
+          }
+        }
+      },
+      "variables": {
+        "ami_id": {
+          "default": ""
+        },
+        "egress_rules": {
+          "default": {},
+          "description": "Baseline outbound rules (a request never changes them). Empty by default."
+        },
+        "instance_type": {
+          "default": "t3.micro",
+          "description": "The baseline instance type. A request file may change it later."
+        },
+        "name": {},
+        "region": {
+          "default": "us-east-1",
+          "description": "Set from the environment by IntentGuard (TF_VAR_region). Must match AWS_REGION."
+        },
+        "root_volume_size": {
+          "default": 8
+        },
+        "subnet_id": {},
+        "tags": {
+          "description": "The baseline tags. They go on every resource. A request file adds tags to the instance only, through its own tags key."
+        },
+        "vpc_id": {}
+      }
+    }
+  },
+  "errored": false,
+  "format_version": "1.2",
+  "output_changes": {
+    "instance_id": {
+      "actions": [
+        "no-op"
+      ],
+      "after": "i-bb2c5914cf4a63fe3",
+      "after_sensitive": false,
+      "after_unknown": false,
+      "before": "i-bb2c5914cf4a63fe3",
+      "before_sensitive": false
+    },
+    "request_files_checked": {
+      "actions": [
+        "update"
+      ],
+      "after": 1,
+      "after_sensitive": false,
+      "after_unknown": false,
+      "before": 0,
+      "before_sensitive": false
+    },
+    "security_group_name": {
+      "actions": [
+        "no-op"
+      ],
+      "after": "example-app-sg",
+      "after_sensitive": false,
+      "after_unknown": false,
+      "before": "example-app-sg",
+      "before_sensitive": false
+    }
+  },
+  "planned_values": {
+    "outputs": {
+      "instance_id": {
+        "sensitive": false,
+        "type": "string",
+        "value": "i-bb2c5914cf4a63fe3"
+      },
+      "request_files_checked": {
+        "sensitive": false,
+        "type": "number",
+        "value": 1
+      },
+      "security_group_name": {
+        "sensitive": false,
+        "type": "string",
+        "value": "example-app-sg"
+      }
+    },
+    "root_module": {
+      "child_modules": [
+        {
+          "address": "module.ec2_service",
+          "resources": [
+            {
+              "address": "module.ec2_service.aws_iam_instance_profile.this",
+              "mode": "managed",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "sensitive_values": {
+                "tags": {},
+                "tags_all": {}
+              },
+              "type": "aws_iam_instance_profile",
+              "values": {
+                "arn": "arn:aws:iam::REDACTED_ACCOUNT:instance-profile/intentguard-demo/example-app-ssm",
+                "create_date": "2026-11-29T15:01:19Z",
+                "id": "example-app-ssm",
+                "name": "example-app-ssm",
+                "name_prefix": "",
+                "path": "/intentguard-demo/",
+                "role": "example-app-ssm",
+                "tags": {
+                  "Application": "example-app",
+                  "Environment": "sandbox",
+                  "intentguard-demo": "true"
+                },
+                "tags_all": {
+                  "Application": "example-app",
+                  "Environment": "sandbox",
+                  "intentguard-demo": "true",
+                  "managed-by": "intentguard-demo"
+                },
+                "unique_id": "n5hl6jrwtn61tomzgxy9"
+              }
+            },
+            {
+              "address": "module.ec2_service.aws_iam_role.this",
+              "mode": "managed",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "sensitive_values": {
+                "inline_policy": [],
+                "managed_policy_arns": [
+                  false
+                ],
+                "tags": {},
+                "tags_all": {}
+              },
+              "type": "aws_iam_role",
+              "values": {
+                "arn": "arn:aws:iam::REDACTED_ACCOUNT:role/intentguard-demo/example-app-ssm",
+                "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+                "create_date": "2026-11-29T15:01:19Z",
+                "description": "",
+                "force_detach_policies": false,
+                "id": "example-app-ssm",
+                "inline_policy": [],
+                "managed_policy_arns": [
+                  "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+                ],
+                "max_session_duration": 3600,
+                "name": "example-app-ssm",
+                "name_prefix": "",
+                "path": "/intentguard-demo/",
+                "permissions_boundary": "",
+                "tags": {
+                  "Application": "example-app",
+                  "Environment": "sandbox",
+                  "intentguard-demo": "true"
+                },
+                "tags_all": {
+                  "Application": "example-app",
+                  "Environment": "sandbox",
+                  "intentguard-demo": "true",
+                  "managed-by": "intentguard-demo"
+                },
+                "unique_id": "AROAQAAAAAAAMQP63EUOL"
+              }
+            },
+            {
+              "address": "module.ec2_service.aws_iam_role_policy_attachment.ssm_core",
+              "mode": "managed",
+              "name": "ssm_core",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "sensitive_values": {},
+              "type": "aws_iam_role_policy_attachment",
+              "values": {
+                "id": "example-app-ssm-20261129150119294700000001",
+                "policy_arn": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+                "role": "example-app-ssm"
+              }
+            },
+            {
+              "address": "module.ec2_service.aws_instance.this",
+              "mode": "managed",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 1,
+              "sensitive_values": {
+                "capacity_reservation_specification": [],
+                "cpu_options": [],
+                "credit_specification": [
+                  {}
+                ],
+                "ebs_block_device": [],
+                "enclave_options": [],
+                "ephemeral_block_device": [],
+                "instance_market_options": [],
+                "ipv6_addresses": [],
+                "launch_template": [],
+                "maintenance_options": [],
+                "metadata_options": [
+                  {}
+                ],
+                "network_interface": [],
+                "private_dns_name_options": [],
+                "root_block_device": [
+                  {
+                    "tags": {},
+                    "tags_all": {}
+                  }
+                ],
+                "secondary_private_ips": [],
+                "security_groups": [],
+                "tags": {},
+                "tags_all": {},
+                "vpc_security_group_ids": [
+                  false
+                ]
+              },
+              "type": "aws_instance",
+              "values": {
+                "ami": "ami-12c6146b",
+                "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:instance/i-bb2c5914cf4a63fe3",
+                "associate_public_ip_address": true,
+                "availability_zone": "us-east-1f",
+                "capacity_reservation_specification": [],
+                "cpu_core_count": null,
+                "cpu_options": [],
+                "cpu_threads_per_core": null,
+                "credit_specification": [
+                  {
+                    "cpu_credits": "standard"
+                  }
+                ],
+                "disable_api_stop": false,
+                "disable_api_termination": false,
+                "ebs_block_device": [],
+                "ebs_optimized": false,
+                "enable_primary_ipv6": null,
+                "enclave_options": [],
+                "ephemeral_block_device": [],
+                "get_password_data": false,
+                "hibernation": false,
+                "host_id": "",
+                "host_resource_group_arn": null,
+                "iam_instance_profile": "example-app-ssm",
+                "id": "i-bb2c5914cf4a63fe3",
+                "instance_initiated_shutdown_behavior": "stop",
+                "instance_lifecycle": "",
+                "instance_market_options": [],
+                "instance_state": "running",
+                "instance_type": "t3.micro",
+                "ipv6_address_count": 0,
+                "ipv6_addresses": [],
+                "key_name": "",
+                "launch_template": [],
+                "maintenance_options": [],
+                "metadata_options": [
+                  {
+                    "http_endpoint": "enabled",
+                    "http_protocol_ipv6": "disabled",
+                    "http_put_response_hop_limit": 1,
+                    "http_tokens": "required",
+                    "instance_metadata_tags": "disabled"
+                  }
+                ],
+                "monitoring": false,
+                "network_interface": [],
+                "outpost_arn": "",
+                "password_data": "",
+                "placement_group": "",
+                "placement_partition_number": 0,
+                "primary_network_interface_id": "eni-1594d5bd7c3c494bc",
+                "private_dns": "ip-10-50-1-4.ec2.internal",
+                "private_dns_name_options": [],
+                "private_ip": "10.50.1.4",
+                "public_dns": "",
+                "public_ip": "",
+                "root_block_device": [
+                  {
+                    "delete_on_termination": true,
+                    "device_name": "/dev/sda1",
+                    "encrypted": true,
+                    "iops": 3000,
+                    "kms_key_id": "arn:aws:kms:us-east-1:REDACTED_ACCOUNT:key/d3104d69-cfe3-4823-ad97-a7aa63aaab66",
+                    "tags": {},
+                    "tags_all": {
+                      "intentguard-demo": "true",
+                      "managed-by": "intentguard-demo"
+                    },
+                    "throughput": 0,
+                    "volume_id": "vol-3b57df2234e1b65c5",
+                    "volume_size": 8,
+                    "volume_type": "gp3"
+                  }
+                ],
+                "secondary_private_ips": [],
+                "security_groups": [],
+                "source_dest_check": true,
+                "spot_instance_request_id": "",
+                "subnet_id": "subnet-401536142d7dfbd72",
+                "tags": {
+                  "Application": "example-app",
+                  "Environment": "sandbox",
+                  "Name": "example-app",
+                  "intentguard-demo": "true"
+                },
+                "tags_all": {
+                  "Application": "example-app",
+                  "Environment": "sandbox",
+                  "Name": "example-app",
+                  "intentguard-demo": "true",
+                  "managed-by": "intentguard-demo"
+                },
+                "tenancy": "default",
+                "timeouts": null,
+                "user_data": null,
+                "user_data_base64": null,
+                "user_data_replace_on_change": false,
+                "volume_tags": null,
+                "vpc_security_group_ids": [
+                  "sg-39434babf1449998e"
+                ]
+              }
+            },
+            {
+              "address": "module.ec2_service.aws_security_group.this",
+              "mode": "managed",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 1,
+              "sensitive_values": {
+                "egress": [],
+                "ingress": [],
+                "tags": {},
+                "tags_all": {}
+              },
+              "type": "aws_security_group",
+              "values": {
+                "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-39434babf1449998e",
+                "description": "ec2_service example-app",
+                "egress": [],
+                "id": "sg-39434babf1449998e",
+                "ingress": [],
+                "name": "example-app-sg",
+                "name_prefix": "",
+                "owner_id": "REDACTED_ACCOUNT",
+                "revoke_rules_on_delete": false,
+                "tags": {
+                  "Application": "example-app",
+                  "Environment": "sandbox",
+                  "Name": "example-app-sg",
+                  "intentguard-demo": "true"
+                },
+                "tags_all": {
+                  "Application": "example-app",
+                  "Environment": "sandbox",
+                  "Name": "example-app-sg",
+                  "intentguard-demo": "true",
+                  "managed-by": "intentguard-demo"
+                },
+                "timeouts": null,
+                "vpc_id": "vpc-1baf2b46d6b2e9f29"
+              }
+            },
+            {
+              "address": "module.ec2_service.aws_vpc_security_group_ingress_rule.this[\"https\"]",
+              "index": "https",
+              "mode": "managed",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "sensitive_values": {
+                "tags_all": {}
+              },
+              "type": "aws_vpc_security_group_ingress_rule",
+              "values": {
+                "cidr_ipv4": "10.20.0.0/16",
+                "cidr_ipv6": null,
+                "description": "web",
+                "from_port": 443,
+                "ip_protocol": "tcp",
+                "prefix_list_id": null,
+                "referenced_security_group_id": null,
+                "security_group_id": "sg-39434babf1449998e",
+                "tags": null,
+                "tags_all": {
+                  "intentguard-demo": "true",
+                  "managed-by": "intentguard-demo"
+                },
+                "to_port": 443
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.17.2",
+    "values": {
+      "outputs": {
+        "instance_id": {
+          "sensitive": false,
+          "type": "string",
+          "value": "i-bb2c5914cf4a63fe3"
+        },
+        "request_files_checked": {
+          "sensitive": false,
+          "type": "number",
+          "value": 1
+        },
+        "security_group_name": {
+          "sensitive": false,
+          "type": "string",
+          "value": "example-app-sg"
+        }
+      },
+      "root_module": {
+        "child_modules": [
+          {
+            "address": "module.ec2_service",
+            "resources": [
+              {
+                "address": "module.ec2_service.data.aws_iam_policy_document.assume",
+                "mode": "data",
+                "name": "assume",
+                "provider_name": "registry.terraform.io/hashicorp/aws",
+                "schema_version": 0,
+                "sensitive_values": {
+                  "statement": [
+                    {
+                      "actions": [
+                        false
+                      ],
+                      "condition": [],
+                      "not_actions": [],
+                      "not_principals": [],
+                      "not_resources": [],
+                      "principals": [
+                        {
+                          "identifiers": [
+                            false
+                          ]
+                        }
+                      ],
+                      "resources": []
+                    }
+                  ]
+                },
+                "type": "aws_iam_policy_document",
+                "values": {
+                  "id": "2851119427",
+                  "json": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Action\": \"sts:AssumeRole\",\n      \"Principal\": {\n        \"Service\": \"ec2.amazonaws.com\"\n      }\n    }\n  ]\n}",
+                  "minified_json": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"sts:AssumeRole\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}]}",
+                  "override_json": null,
+                  "override_policy_documents": null,
+                  "policy_id": null,
+                  "source_json": null,
+                  "source_policy_documents": null,
+                  "statement": [
+                    {
+                      "actions": [
+                        "sts:AssumeRole"
+                      ],
+                      "condition": [],
+                      "effect": "Allow",
+                      "not_actions": [],
+                      "not_principals": [],
+                      "not_resources": [],
+                      "principals": [
+                        {
+                          "identifiers": [
+                            "ec2.amazonaws.com"
+                          ],
+                          "type": "Service"
+                        }
+                      ],
+                      "resources": [],
+                      "sid": ""
+                    }
+                  ],
+                  "version": "2012-10-17"
+                }
+              },
+              {
+                "address": "module.ec2_service.aws_iam_instance_profile.this",
+                "depends_on": [
+                  "module.ec2_service.aws_iam_role.this",
+                  "module.ec2_service.data.aws_iam_policy_document.assume"
+                ],
+                "mode": "managed",
+                "name": "this",
+                "provider_name": "registry.terraform.io/hashicorp/aws",
+                "schema_version": 0,
+                "sensitive_values": {
+                  "tags": {},
+                  "tags_all": {}
+                },
+                "type": "aws_iam_instance_profile",
+                "values": {
+                  "arn": "arn:aws:iam::REDACTED_ACCOUNT:instance-profile/intentguard-demo/example-app-ssm",
+                  "create_date": "2026-11-29T15:01:19Z",
+                  "id": "example-app-ssm",
+                  "name": "example-app-ssm",
+                  "name_prefix": "",
+                  "path": "/intentguard-demo/",
+                  "role": "example-app-ssm",
+                  "tags": {
+                    "Application": "example-app",
+                    "Environment": "sandbox",
+                    "intentguard-demo": "true"
+                  },
+                  "tags_all": {
+                    "Application": "example-app",
+                    "Environment": "sandbox",
+                    "intentguard-demo": "true",
+                    "managed-by": "intentguard-demo"
+                  },
+                  "unique_id": "n5hl6jrwtn61tomzgxy9"
+                }
+              },
+              {
+                "address": "module.ec2_service.aws_iam_role.this",
+                "depends_on": [
+                  "module.ec2_service.data.aws_iam_policy_document.assume"
+                ],
+                "mode": "managed",
+                "name": "this",
+                "provider_name": "registry.terraform.io/hashicorp/aws",
+                "schema_version": 0,
+                "sensitive_values": {
+                  "inline_policy": [],
+                  "managed_policy_arns": [
+                    false
+                  ],
+                  "tags": {},
+                  "tags_all": {}
+                },
+                "type": "aws_iam_role",
+                "values": {
+                  "arn": "arn:aws:iam::REDACTED_ACCOUNT:role/intentguard-demo/example-app-ssm",
+                  "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+                  "create_date": "2026-11-29T15:01:19Z",
+                  "description": "",
+                  "force_detach_policies": false,
+                  "id": "example-app-ssm",
+                  "inline_policy": [],
+                  "managed_policy_arns": [
+                    "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+                  ],
+                  "max_session_duration": 3600,
+                  "name": "example-app-ssm",
+                  "name_prefix": "",
+                  "path": "/intentguard-demo/",
+                  "permissions_boundary": "",
+                  "tags": {
+                    "Application": "example-app",
+                    "Environment": "sandbox",
+                    "intentguard-demo": "true"
+                  },
+                  "tags_all": {
+                    "Application": "example-app",
+                    "Environment": "sandbox",
+                    "intentguard-demo": "true",
+                    "managed-by": "intentguard-demo"
+                  },
+                  "unique_id": "AROAQAAAAAAAMQP63EUOL"
+                }
+              },
+              {
+                "address": "module.ec2_service.aws_iam_role_policy_attachment.ssm_core",
+                "depends_on": [
+                  "module.ec2_service.aws_iam_role.this",
+                  "module.ec2_service.data.aws_iam_policy_document.assume"
+                ],
+                "mode": "managed",
+                "name": "ssm_core",
+                "provider_name": "registry.terraform.io/hashicorp/aws",
+                "schema_version": 0,
+                "sensitive_values": {},
+                "type": "aws_iam_role_policy_attachment",
+                "values": {
+                  "id": "example-app-ssm-20261129150119294700000001",
+                  "policy_arn": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+                  "role": "example-app-ssm"
+                }
+              },
+              {
+                "address": "module.ec2_service.aws_instance.this",
+                "depends_on": [
+                  "module.ec2_service.aws_iam_instance_profile.this",
+                  "module.ec2_service.aws_iam_role.this",
+                  "module.ec2_service.aws_security_group.this",
+                  "module.ec2_service.data.aws_iam_policy_document.assume",
+                  "module.ec2_service.data.aws_ssm_parameter.ami"
+                ],
+                "mode": "managed",
+                "name": "this",
+                "provider_name": "registry.terraform.io/hashicorp/aws",
+                "schema_version": 1,
+                "sensitive_values": {
+                  "capacity_reservation_specification": [],
+                  "cpu_options": [],
+                  "credit_specification": [
+                    {}
+                  ],
+                  "ebs_block_device": [],
+                  "enclave_options": [],
+                  "ephemeral_block_device": [],
+                  "instance_market_options": [],
+                  "ipv6_addresses": [],
+                  "launch_template": [],
+                  "maintenance_options": [],
+                  "metadata_options": [
+                    {}
+                  ],
+                  "network_interface": [],
+                  "private_dns_name_options": [],
+                  "root_block_device": [
+                    {
+                      "tags": {},
+                      "tags_all": {}
+                    }
+                  ],
+                  "secondary_private_ips": [],
+                  "security_groups": [],
+                  "tags": {},
+                  "tags_all": {},
+                  "vpc_security_group_ids": []
+                },
+                "type": "aws_instance",
+                "values": {
+                  "ami": "ami-12c6146b",
+                  "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:instance/i-bb2c5914cf4a63fe3",
+                  "associate_public_ip_address": true,
+                  "availability_zone": "us-east-1f",
+                  "capacity_reservation_specification": [],
+                  "cpu_core_count": null,
+                  "cpu_options": [],
+                  "cpu_threads_per_core": null,
+                  "credit_specification": [
+                    {
+                      "cpu_credits": "standard"
+                    }
+                  ],
+                  "disable_api_stop": false,
+                  "disable_api_termination": false,
+                  "ebs_block_device": [],
+                  "ebs_optimized": false,
+                  "enable_primary_ipv6": null,
+                  "enclave_options": [],
+                  "ephemeral_block_device": [],
+                  "get_password_data": false,
+                  "hibernation": false,
+                  "host_id": "",
+                  "host_resource_group_arn": null,
+                  "iam_instance_profile": "example-app-ssm",
+                  "id": "i-bb2c5914cf4a63fe3",
+                  "instance_initiated_shutdown_behavior": "stop",
+                  "instance_lifecycle": "",
+                  "instance_market_options": [],
+                  "instance_state": "running",
+                  "instance_type": "t3.micro",
+                  "ipv6_address_count": 0,
+                  "ipv6_addresses": [],
+                  "key_name": "",
+                  "launch_template": [],
+                  "maintenance_options": [],
+                  "metadata_options": [
+                    {
+                      "http_endpoint": "enabled",
+                      "http_protocol_ipv6": "disabled",
+                      "http_put_response_hop_limit": 1,
+                      "http_tokens": "required",
+                      "instance_metadata_tags": "disabled"
+                    }
+                  ],
+                  "monitoring": false,
+                  "network_interface": [],
+                  "outpost_arn": "",
+                  "password_data": "",
+                  "placement_group": "",
+                  "placement_partition_number": 0,
+                  "primary_network_interface_id": "eni-1594d5bd7c3c494bc",
+                  "private_dns": "ip-10-50-1-4.ec2.internal",
+                  "private_dns_name_options": [],
+                  "private_ip": "10.50.1.4",
+                  "public_dns": "",
+                  "public_ip": "",
+                  "root_block_device": [
+                    {
+                      "delete_on_termination": true,
+                      "device_name": "/dev/sda1",
+                      "encrypted": true,
+                      "iops": 3000,
+                      "kms_key_id": "arn:aws:kms:us-east-1:REDACTED_ACCOUNT:key/d3104d69-cfe3-4823-ad97-a7aa63aaab66",
+                      "tags": {},
+                      "tags_all": {
+                        "intentguard-demo": "true",
+                        "managed-by": "intentguard-demo"
+                      },
+                      "throughput": 0,
+                      "volume_id": "vol-3b57df2234e1b65c5",
+                      "volume_size": 8,
+                      "volume_type": "gp3"
+                    }
+                  ],
+                  "secondary_private_ips": [],
+                  "security_groups": [],
+                  "source_dest_check": true,
+                  "spot_instance_request_id": "",
+                  "subnet_id": "subnet-401536142d7dfbd72",
+                  "tags": {
+                    "Application": "example-app",
+                    "Environment": "sandbox",
+                    "Name": "example-app",
+                    "intentguard-demo": "true"
+                  },
+                  "tags_all": {
+                    "Application": "example-app",
+                    "Environment": "sandbox",
+                    "Name": "example-app",
+                    "intentguard-demo": "true",
+                    "managed-by": "intentguard-demo"
+                  },
+                  "tenancy": "default",
+                  "timeouts": null,
+                  "user_data": null,
+                  "user_data_base64": null,
+                  "user_data_replace_on_change": false,
+                  "volume_tags": null,
+                  "vpc_security_group_ids": []
+                }
+              },
+              {
+                "address": "module.ec2_service.aws_security_group.this",
+                "mode": "managed",
+                "name": "this",
+                "provider_name": "registry.terraform.io/hashicorp/aws",
+                "schema_version": 1,
+                "sensitive_values": {
+                  "egress": [],
+                  "ingress": [],
+                  "tags": {},
+                  "tags_all": {}
+                },
+                "type": "aws_security_group",
+                "values": {
+                  "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-39434babf1449998e",
+                  "description": "ec2_service example-app",
+                  "egress": [],
+                  "id": "sg-39434babf1449998e",
+                  "ingress": [],
+                  "name": "example-app-sg",
+                  "name_prefix": "",
+                  "owner_id": "REDACTED_ACCOUNT",
+                  "revoke_rules_on_delete": false,
+                  "tags": {
+                    "Application": "example-app",
+                    "Environment": "sandbox",
+                    "Name": "example-app-sg",
+                    "intentguard-demo": "true"
+                  },
+                  "tags_all": {
+                    "Application": "example-app",
+                    "Environment": "sandbox",
+                    "Name": "example-app-sg",
+                    "intentguard-demo": "true",
+                    "managed-by": "intentguard-demo"
+                  },
+                  "timeouts": null,
+                  "vpc_id": "vpc-1baf2b46d6b2e9f29"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "relevant_attributes": [
+    {
+      "attribute": [
+        "value"
+      ],
+      "resource": "module.ec2_service.data.aws_ssm_parameter.ami[0]"
+    },
+    {
+      "attribute": [
+        "id"
+      ],
+      "resource": "module.ec2_service.aws_instance.this"
+    },
+    {
+      "attribute": [
+        "name"
+      ],
+      "resource": "module.ec2_service.aws_iam_instance_profile.this"
+    },
+    {
+      "attribute": [
+        "id"
+      ],
+      "resource": "module.ec2_service.aws_security_group.this"
+    },
+    {
+      "attribute": [
+        "name"
+      ],
+      "resource": "module.ec2_service.aws_iam_role.this"
+    },
+    {
+      "attribute": [
+        "name"
+      ],
+      "resource": "module.ec2_service.aws_security_group.this"
+    }
+  ],
+  "resource_changes": [
+    {
+      "address": "module.ec2_service.aws_iam_instance_profile.this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "arn": "arn:aws:iam::REDACTED_ACCOUNT:instance-profile/intentguard-demo/example-app-ssm",
+          "create_date": "2026-11-29T15:01:19Z",
+          "id": "example-app-ssm",
+          "name": "example-app-ssm",
+          "name_prefix": "",
+          "path": "/intentguard-demo/",
+          "role": "example-app-ssm",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "unique_id": "n5hl6jrwtn61tomzgxy9"
+        },
+        "after_sensitive": {
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {},
+        "before": {
+          "arn": "arn:aws:iam::REDACTED_ACCOUNT:instance-profile/intentguard-demo/example-app-ssm",
+          "create_date": "2026-11-29T15:01:19Z",
+          "id": "example-app-ssm",
+          "name": "example-app-ssm",
+          "name_prefix": "",
+          "path": "/intentguard-demo/",
+          "role": "example-app-ssm",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "unique_id": "n5hl6jrwtn61tomzgxy9"
+        },
+        "before_sensitive": {
+          "tags": {},
+          "tags_all": {}
+        }
+      },
+      "mode": "managed",
+      "module_address": "module.ec2_service",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_iam_instance_profile"
+    },
+    {
+      "address": "module.ec2_service.aws_iam_role.this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "arn": "arn:aws:iam::REDACTED_ACCOUNT:role/intentguard-demo/example-app-ssm",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "create_date": "2026-11-29T15:01:19Z",
+          "description": "",
+          "force_detach_policies": false,
+          "id": "example-app-ssm",
+          "inline_policy": [],
+          "managed_policy_arns": [
+            "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+          ],
+          "max_session_duration": 3600,
+          "name": "example-app-ssm",
+          "name_prefix": "",
+          "path": "/intentguard-demo/",
+          "permissions_boundary": "",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "unique_id": "AROAQAAAAAAAMQP63EUOL"
+        },
+        "after_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [
+            false
+          ],
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {},
+        "before": {
+          "arn": "arn:aws:iam::REDACTED_ACCOUNT:role/intentguard-demo/example-app-ssm",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "create_date": "2026-11-29T15:01:19Z",
+          "description": "",
+          "force_detach_policies": false,
+          "id": "example-app-ssm",
+          "inline_policy": [],
+          "managed_policy_arns": [
+            "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+          ],
+          "max_session_duration": 3600,
+          "name": "example-app-ssm",
+          "name_prefix": "",
+          "path": "/intentguard-demo/",
+          "permissions_boundary": "",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "unique_id": "AROAQAAAAAAAMQP63EUOL"
+        },
+        "before_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [
+            false
+          ],
+          "tags": {},
+          "tags_all": {}
+        }
+      },
+      "mode": "managed",
+      "module_address": "module.ec2_service",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_iam_role"
+    },
+    {
+      "address": "module.ec2_service.aws_iam_role_policy_attachment.ssm_core",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "id": "example-app-ssm-20261129150119294700000001",
+          "policy_arn": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+          "role": "example-app-ssm"
+        },
+        "after_sensitive": {},
+        "after_unknown": {},
+        "before": {
+          "id": "example-app-ssm-20261129150119294700000001",
+          "policy_arn": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+          "role": "example-app-ssm"
+        },
+        "before_sensitive": {}
+      },
+      "mode": "managed",
+      "module_address": "module.ec2_service",
+      "name": "ssm_core",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_iam_role_policy_attachment"
+    },
+    {
+      "address": "module.ec2_service.aws_instance.this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "ami": "ami-12c6146b",
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:instance/i-bb2c5914cf4a63fe3",
+          "associate_public_ip_address": true,
+          "availability_zone": "us-east-1f",
+          "capacity_reservation_specification": [],
+          "cpu_core_count": null,
+          "cpu_options": [],
+          "cpu_threads_per_core": null,
+          "credit_specification": [
+            {
+              "cpu_credits": "standard"
+            }
+          ],
+          "disable_api_stop": false,
+          "disable_api_termination": false,
+          "ebs_block_device": [],
+          "ebs_optimized": false,
+          "enable_primary_ipv6": null,
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "get_password_data": false,
+          "hibernation": false,
+          "host_id": "",
+          "host_resource_group_arn": null,
+          "iam_instance_profile": "example-app-ssm",
+          "id": "i-bb2c5914cf4a63fe3",
+          "instance_initiated_shutdown_behavior": "stop",
+          "instance_lifecycle": "",
+          "instance_market_options": [],
+          "instance_state": "running",
+          "instance_type": "t3.micro",
+          "ipv6_address_count": 0,
+          "ipv6_addresses": [],
+          "key_name": "",
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [
+            {
+              "http_endpoint": "enabled",
+              "http_protocol_ipv6": "disabled",
+              "http_put_response_hop_limit": 1,
+              "http_tokens": "required",
+              "instance_metadata_tags": "disabled"
+            }
+          ],
+          "monitoring": false,
+          "network_interface": [],
+          "outpost_arn": "",
+          "password_data": "",
+          "placement_group": "",
+          "placement_partition_number": 0,
+          "primary_network_interface_id": "eni-1594d5bd7c3c494bc",
+          "private_dns": "ip-10-50-1-4.ec2.internal",
+          "private_dns_name_options": [],
+          "private_ip": "10.50.1.4",
+          "public_dns": "",
+          "public_ip": "",
+          "root_block_device": [
+            {
+              "delete_on_termination": true,
+              "device_name": "/dev/sda1",
+              "encrypted": true,
+              "iops": 3000,
+              "kms_key_id": "arn:aws:kms:us-east-1:REDACTED_ACCOUNT:key/d3104d69-cfe3-4823-ad97-a7aa63aaab66",
+              "tags": {},
+              "tags_all": {
+                "intentguard-demo": "true",
+                "managed-by": "intentguard-demo"
+              },
+              "throughput": 0,
+              "volume_id": "vol-3b57df2234e1b65c5",
+              "volume_size": 8,
+              "volume_type": "gp3"
+            }
+          ],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "source_dest_check": true,
+          "spot_instance_request_id": "",
+          "subnet_id": "subnet-401536142d7dfbd72",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "tenancy": "default",
+          "timeouts": null,
+          "user_data": null,
+          "user_data_base64": null,
+          "user_data_replace_on_change": false,
+          "volume_tags": null,
+          "vpc_security_group_ids": [
+            "sg-39434babf1449998e"
+          ]
+        },
+        "after_sensitive": {
+          "capacity_reservation_specification": [],
+          "cpu_options": [],
+          "credit_specification": [
+            {}
+          ],
+          "ebs_block_device": [],
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "instance_market_options": [],
+          "ipv6_addresses": [],
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [
+            {}
+          ],
+          "network_interface": [],
+          "private_dns_name_options": [],
+          "root_block_device": [
+            {
+              "tags": {},
+              "tags_all": {}
+            }
+          ],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "tags": {},
+          "tags_all": {},
+          "vpc_security_group_ids": [
+            false
+          ]
+        },
+        "after_unknown": {},
+        "before": {
+          "ami": "ami-12c6146b",
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:instance/i-bb2c5914cf4a63fe3",
+          "associate_public_ip_address": true,
+          "availability_zone": "us-east-1f",
+          "capacity_reservation_specification": [],
+          "cpu_core_count": null,
+          "cpu_options": [],
+          "cpu_threads_per_core": null,
+          "credit_specification": [
+            {
+              "cpu_credits": "standard"
+            }
+          ],
+          "disable_api_stop": false,
+          "disable_api_termination": false,
+          "ebs_block_device": [],
+          "ebs_optimized": false,
+          "enable_primary_ipv6": null,
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "get_password_data": false,
+          "hibernation": false,
+          "host_id": "",
+          "host_resource_group_arn": null,
+          "iam_instance_profile": "example-app-ssm",
+          "id": "i-bb2c5914cf4a63fe3",
+          "instance_initiated_shutdown_behavior": "stop",
+          "instance_lifecycle": "",
+          "instance_market_options": [],
+          "instance_state": "running",
+          "instance_type": "t3.micro",
+          "ipv6_address_count": 0,
+          "ipv6_addresses": [],
+          "key_name": "",
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [
+            {
+              "http_endpoint": "enabled",
+              "http_protocol_ipv6": "disabled",
+              "http_put_response_hop_limit": 1,
+              "http_tokens": "required",
+              "instance_metadata_tags": "disabled"
+            }
+          ],
+          "monitoring": false,
+          "network_interface": [],
+          "outpost_arn": "",
+          "password_data": "",
+          "placement_group": "",
+          "placement_partition_number": 0,
+          "primary_network_interface_id": "eni-1594d5bd7c3c494bc",
+          "private_dns": "ip-10-50-1-4.ec2.internal",
+          "private_dns_name_options": [],
+          "private_ip": "10.50.1.4",
+          "public_dns": "",
+          "public_ip": "",
+          "root_block_device": [
+            {
+              "delete_on_termination": true,
+              "device_name": "/dev/sda1",
+              "encrypted": true,
+              "iops": 3000,
+              "kms_key_id": "arn:aws:kms:us-east-1:REDACTED_ACCOUNT:key/d3104d69-cfe3-4823-ad97-a7aa63aaab66",
+              "tags": {},
+              "tags_all": {
+                "intentguard-demo": "true",
+                "managed-by": "intentguard-demo"
+              },
+              "throughput": 0,
+              "volume_id": "vol-3b57df2234e1b65c5",
+              "volume_size": 8,
+              "volume_type": "gp3"
+            }
+          ],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "source_dest_check": true,
+          "spot_instance_request_id": "",
+          "subnet_id": "subnet-401536142d7dfbd72",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "tenancy": "default",
+          "timeouts": null,
+          "user_data": null,
+          "user_data_base64": null,
+          "user_data_replace_on_change": false,
+          "volume_tags": null,
+          "vpc_security_group_ids": [
+            "sg-39434babf1449998e"
+          ]
+        },
+        "before_sensitive": {
+          "capacity_reservation_specification": [],
+          "cpu_options": [],
+          "credit_specification": [
+            {}
+          ],
+          "ebs_block_device": [],
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "instance_market_options": [],
+          "ipv6_addresses": [],
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [
+            {}
+          ],
+          "network_interface": [],
+          "private_dns_name_options": [],
+          "root_block_device": [
+            {
+              "tags": {},
+              "tags_all": {}
+            }
+          ],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "tags": {},
+          "tags_all": {},
+          "vpc_security_group_ids": []
+        }
+      },
+      "mode": "managed",
+      "module_address": "module.ec2_service",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_instance"
+    },
+    {
+      "address": "module.ec2_service.aws_security_group.this",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-39434babf1449998e",
+          "description": "ec2_service example-app",
+          "egress": [],
+          "id": "sg-39434babf1449998e",
+          "ingress": [],
+          "name": "example-app-sg",
+          "name_prefix": "",
+          "owner_id": "REDACTED_ACCOUNT",
+          "revoke_rules_on_delete": false,
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app-sg",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app-sg",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "timeouts": null,
+          "vpc_id": "vpc-1baf2b46d6b2e9f29"
+        },
+        "after_sensitive": {
+          "egress": [],
+          "ingress": [],
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {},
+        "before": {
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:security-group/sg-39434babf1449998e",
+          "description": "ec2_service example-app",
+          "egress": [],
+          "id": "sg-39434babf1449998e",
+          "ingress": [],
+          "name": "example-app-sg",
+          "name_prefix": "",
+          "owner_id": "REDACTED_ACCOUNT",
+          "revoke_rules_on_delete": false,
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app-sg",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app-sg",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "timeouts": null,
+          "vpc_id": "vpc-1baf2b46d6b2e9f29"
+        },
+        "before_sensitive": {
+          "egress": [],
+          "ingress": [],
+          "tags": {},
+          "tags_all": {}
+        }
+      },
+      "mode": "managed",
+      "module_address": "module.ec2_service",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_security_group"
+    },
+    {
+      "address": "module.ec2_service.aws_vpc_security_group_ingress_rule.this[\"https\"]",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "cidr_ipv4": "0.0.0.0/0",
+          "cidr_ipv6": null,
+          "description": "web",
+          "from_port": 443,
+          "ip_protocol": "tcp",
+          "prefix_list_id": null,
+          "referenced_security_group_id": null,
+          "security_group_id": "sg-39434babf1449998e",
+          "tags": null,
+          "tags_all": {
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "to_port": 443
+        },
+        "after_sensitive": {
+          "tags_all": {}
+        },
+        "after_unknown": {
+          "arn": true,
+          "id": true,
+          "security_group_rule_id": true,
+          "tags_all": {}
+        },
+        "before": null,
+        "before_sensitive": false
+      },
+      "index": "https",
+      "mode": "managed",
+      "module_address": "module.ec2_service",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_vpc_security_group_ingress_rule"
+    }
+  ],
+  "resource_drift": [
+    {
+      "address": "module.ec2_service.aws_iam_role.this",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "arn": "arn:aws:iam::REDACTED_ACCOUNT:role/intentguard-demo/example-app-ssm",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "create_date": "2026-11-29T15:01:19Z",
+          "description": "",
+          "force_detach_policies": false,
+          "id": "example-app-ssm",
+          "inline_policy": [],
+          "managed_policy_arns": [
+            "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+          ],
+          "max_session_duration": 3600,
+          "name": "example-app-ssm",
+          "name_prefix": "",
+          "path": "/intentguard-demo/",
+          "permissions_boundary": "",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "unique_id": "AROAQAAAAAAAMQP63EUOL"
+        },
+        "after_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [
+            false
+          ],
+          "tags": {},
+          "tags_all": {}
+        },
+        "after_unknown": {},
+        "before": {
+          "arn": "arn:aws:iam::REDACTED_ACCOUNT:role/intentguard-demo/example-app-ssm",
+          "assume_role_policy": "{\"Statement\":[{\"Action\":\"sts:AssumeRole\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"}}],\"Version\":\"2012-10-17\"}",
+          "create_date": "2026-11-29T15:01:19Z",
+          "description": "",
+          "force_detach_policies": false,
+          "id": "example-app-ssm",
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "max_session_duration": 3600,
+          "name": "example-app-ssm",
+          "name_prefix": "",
+          "path": "/intentguard-demo/",
+          "permissions_boundary": "",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "unique_id": "AROAQAAAAAAAMQP63EUOL"
+        },
+        "before_sensitive": {
+          "inline_policy": [],
+          "managed_policy_arns": [],
+          "tags": {},
+          "tags_all": {}
+        }
+      },
+      "mode": "managed",
+      "module_address": "module.ec2_service",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_iam_role"
+    },
+    {
+      "address": "module.ec2_service.aws_instance.this",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "ami": "ami-12c6146b",
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:instance/i-bb2c5914cf4a63fe3",
+          "associate_public_ip_address": true,
+          "availability_zone": "us-east-1f",
+          "capacity_reservation_specification": [],
+          "cpu_core_count": null,
+          "cpu_options": [],
+          "cpu_threads_per_core": null,
+          "credit_specification": [
+            {
+              "cpu_credits": "standard"
+            }
+          ],
+          "disable_api_stop": false,
+          "disable_api_termination": false,
+          "ebs_block_device": [],
+          "ebs_optimized": false,
+          "enable_primary_ipv6": null,
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "get_password_data": false,
+          "hibernation": false,
+          "host_id": "",
+          "host_resource_group_arn": null,
+          "iam_instance_profile": "example-app-ssm",
+          "id": "i-bb2c5914cf4a63fe3",
+          "instance_initiated_shutdown_behavior": "stop",
+          "instance_lifecycle": "",
+          "instance_market_options": [],
+          "instance_state": "running",
+          "instance_type": "t3.micro",
+          "ipv6_address_count": 0,
+          "ipv6_addresses": [],
+          "key_name": "",
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [
+            {
+              "http_endpoint": "enabled",
+              "http_protocol_ipv6": "disabled",
+              "http_put_response_hop_limit": 1,
+              "http_tokens": "required",
+              "instance_metadata_tags": "disabled"
+            }
+          ],
+          "monitoring": false,
+          "network_interface": [],
+          "outpost_arn": "",
+          "password_data": "",
+          "placement_group": "",
+          "placement_partition_number": 0,
+          "primary_network_interface_id": "eni-1594d5bd7c3c494bc",
+          "private_dns": "ip-10-50-1-4.ec2.internal",
+          "private_dns_name_options": [],
+          "private_ip": "10.50.1.4",
+          "public_dns": "",
+          "public_ip": "",
+          "root_block_device": [
+            {
+              "delete_on_termination": true,
+              "device_name": "/dev/sda1",
+              "encrypted": true,
+              "iops": 3000,
+              "kms_key_id": "arn:aws:kms:us-east-1:REDACTED_ACCOUNT:key/d3104d69-cfe3-4823-ad97-a7aa63aaab66",
+              "tags": {},
+              "tags_all": {
+                "intentguard-demo": "true",
+                "managed-by": "intentguard-demo"
+              },
+              "throughput": 0,
+              "volume_id": "vol-3b57df2234e1b65c5",
+              "volume_size": 8,
+              "volume_type": "gp3"
+            }
+          ],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "source_dest_check": true,
+          "spot_instance_request_id": "",
+          "subnet_id": "subnet-401536142d7dfbd72",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "tenancy": "default",
+          "timeouts": null,
+          "user_data": null,
+          "user_data_base64": null,
+          "user_data_replace_on_change": false,
+          "volume_tags": null,
+          "vpc_security_group_ids": []
+        },
+        "after_sensitive": {
+          "capacity_reservation_specification": [],
+          "cpu_options": [],
+          "credit_specification": [
+            {}
+          ],
+          "ebs_block_device": [],
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "instance_market_options": [],
+          "ipv6_addresses": [],
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [
+            {}
+          ],
+          "network_interface": [],
+          "private_dns_name_options": [],
+          "root_block_device": [
+            {
+              "tags": {},
+              "tags_all": {}
+            }
+          ],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "tags": {},
+          "tags_all": {},
+          "vpc_security_group_ids": []
+        },
+        "after_unknown": {},
+        "before": {
+          "ami": "ami-12c6146b",
+          "arn": "arn:aws:ec2:us-east-1:REDACTED_ACCOUNT:instance/i-bb2c5914cf4a63fe3",
+          "associate_public_ip_address": true,
+          "availability_zone": "us-east-1f",
+          "capacity_reservation_specification": [],
+          "cpu_core_count": null,
+          "cpu_options": [],
+          "cpu_threads_per_core": null,
+          "credit_specification": [
+            {
+              "cpu_credits": "standard"
+            }
+          ],
+          "disable_api_stop": false,
+          "disable_api_termination": false,
+          "ebs_block_device": [],
+          "ebs_optimized": false,
+          "enable_primary_ipv6": null,
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "get_password_data": false,
+          "hibernation": false,
+          "host_id": "",
+          "host_resource_group_arn": null,
+          "iam_instance_profile": "example-app-ssm",
+          "id": "i-bb2c5914cf4a63fe3",
+          "instance_initiated_shutdown_behavior": "stop",
+          "instance_lifecycle": "",
+          "instance_market_options": [],
+          "instance_state": "running",
+          "instance_type": "t3.micro",
+          "ipv6_address_count": 0,
+          "ipv6_addresses": [],
+          "key_name": "",
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [
+            {
+              "http_endpoint": "enabled",
+              "http_protocol_ipv6": "disabled",
+              "http_put_response_hop_limit": 1,
+              "http_tokens": "required",
+              "instance_metadata_tags": "disabled"
+            }
+          ],
+          "monitoring": false,
+          "network_interface": [],
+          "outpost_arn": "",
+          "password_data": "",
+          "placement_group": "",
+          "placement_partition_number": 0,
+          "primary_network_interface_id": "eni-1594d5bd7c3c494bc",
+          "private_dns": "ip-10-50-1-4.ec2.internal",
+          "private_dns_name_options": [],
+          "private_ip": "10.50.1.4",
+          "public_dns": "",
+          "public_ip": "",
+          "root_block_device": [
+            {
+              "delete_on_termination": true,
+              "device_name": "/dev/sda1",
+              "encrypted": true,
+              "iops": 3000,
+              "kms_key_id": "arn:aws:kms:us-east-1:REDACTED_ACCOUNT:key/d3104d69-cfe3-4823-ad97-a7aa63aaab66",
+              "tags": null,
+              "tags_all": {
+                "intentguard-demo": "true",
+                "managed-by": "intentguard-demo"
+              },
+              "throughput": 0,
+              "volume_id": "vol-3b57df2234e1b65c5",
+              "volume_size": 8,
+              "volume_type": "gp3"
+            }
+          ],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "source_dest_check": true,
+          "spot_instance_request_id": "",
+          "subnet_id": "subnet-401536142d7dfbd72",
+          "tags": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app",
+            "intentguard-demo": "true"
+          },
+          "tags_all": {
+            "Application": "example-app",
+            "Environment": "sandbox",
+            "Name": "example-app",
+            "intentguard-demo": "true",
+            "managed-by": "intentguard-demo"
+          },
+          "tenancy": "default",
+          "timeouts": null,
+          "user_data": null,
+          "user_data_base64": null,
+          "user_data_replace_on_change": false,
+          "volume_tags": null,
+          "vpc_security_group_ids": [
+            "sg-39434babf1449998e"
+          ]
+        },
+        "before_sensitive": {
+          "capacity_reservation_specification": [],
+          "cpu_options": [],
+          "credit_specification": [
+            {}
+          ],
+          "ebs_block_device": [],
+          "enclave_options": [],
+          "ephemeral_block_device": [],
+          "instance_market_options": [],
+          "ipv6_addresses": [],
+          "launch_template": [],
+          "maintenance_options": [],
+          "metadata_options": [
+            {}
+          ],
+          "network_interface": [],
+          "private_dns_name_options": [],
+          "root_block_device": [
+            {
+              "tags_all": {}
+            }
+          ],
+          "secondary_private_ips": [],
+          "security_groups": [],
+          "tags": {},
+          "tags_all": {},
+          "vpc_security_group_ids": [
+            false
+          ]
+        }
+      },
+      "mode": "managed",
+      "module_address": "module.ec2_service",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "type": "aws_instance"
+    }
+  ],
+  "terraform_version": "1.17.2",
+  "timestamp": "2026-11-29T15:01:36Z",
+  "variables": {
+    "ami_id": {
+      "value": "ami-12c6146b"
+    },
+    "egress_rules": {
+      "value": {}
+    },
+    "instance_type": {
+      "value": "t3.micro"
+    },
+    "name": {
+      "value": "example-app"
+    },
+    "region": {
+      "value": "us-east-1"
+    },
+    "root_volume_size": {
+      "value": 8
+    },
+    "subnet_id": {
+      "value": "subnet-401536142d7dfbd72"
+    },
+    "tags": {
+      "value": {
+        "Application": "example-app",
+        "Environment": "sandbox",
+        "intentguard-demo": "true"
+      }
+    },
+    "vpc_id": {
+      "value": "vpc-1baf2b46d6b2e9f29"
+    }
+  }
+}
