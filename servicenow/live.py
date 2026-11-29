@@ -798,7 +798,13 @@ class Live:
 
     # ----- approve -----
 
-    def approve(self, number: str, allow_non_manager: bool) -> None:
+    def reject(self, number: str) -> None:
+        """The approver rejects his own pending approval (same checks and guards as approve)."""
+        self.approve(number, False, decision="rejected")
+
+    def approve(self, number: str, allow_non_manager: bool, decision: str = "approved") -> None:
+        if decision not in ("approved", "rejected"):
+            raise Refused("the decision must be approved or rejected")
         admin, approver_creds = self.s.require("admin"), self.s.require("approver")
         row = self.ritm(number, admin)
         self.vet_row(row)
@@ -817,11 +823,11 @@ class Live:
         if not is_manager and not allow_non_manager:
             raise Refused("the approver is not the requester's manager (use --allow-non-manager only for a negative test)")
         self.vetted.add(mine[0]["sys_id"])
-        self.say(f"approval record {mine[0]['sys_id'][:8]}...: requested -> approved, as {approver_creds[0]} with his own credentials")
+        self.say(f"approval record {mine[0]['sys_id'][:8]}...: requested -> {decision}, as {approver_creds[0]} with his own credentials")
         if not self.apply:
             self.say("\nDRY RUN: nothing was approved. Add --apply to approve.")
             return
-        self.write("PATCH", "sysapproval_approver", mine[0]["sys_id"], approver_creds, "approve", {"state": "approved"})
+        self.write("PATCH", "sysapproval_approver", mine[0]["sys_id"], approver_creds, decision, {"state": decision})
         after = self.one("sysapproval_approver", admin, f"sys_id={mine[0]['sys_id']}", "state", "approval record")
         self.say(f"\nstate is now {after.get('state')!r}. Run `smoke {number} --events-after-approval` next.")
 

@@ -244,3 +244,37 @@ def test_cleanup_of_an_unmarked_ticket_name_deletes_nothing(fake, tmp_path):
     fake.make_test_ticket("RITM0010100")
     tool(fake, tmp_path).cleanup(only="RITM0010999")
     assert not [w for w in fake.writes if w["method"] == "DELETE"]
+
+
+# ----- reject (the manager's other decision) -----
+
+
+def pending_ticket(fake):
+    ritm = fake.make_test_ticket("RITM0010100", intent=True)
+    return ritm, next(a for a in fake.tables["sysapproval_approver"] if a["sysapproval"] == ritm["sys_id"])
+
+
+def test_reject_sets_the_approval_to_rejected_as_the_approver_only(fake, tmp_path):
+    ritm, approval = pending_ticket(fake)
+    tool(fake, tmp_path).reject("RITM0010100")
+    assert approval["state"] == "rejected"
+    (write,) = [w for w in fake.writes if w["method"] == "PATCH"]
+    assert (write["user"], write["body"]) == (RAVI[0], {"state": "rejected"})
+
+
+def test_approve_still_approves_and_the_decision_is_checked(fake, tmp_path):
+    ritm, approval = pending_ticket(fake)
+    with pytest.raises(Refused, match="approved or rejected"):
+        tool(fake, tmp_path).approve("RITM0010100", False, decision="cancelled")
+    assert approval["state"] == "requested" and not [w for w in fake.writes if w["method"] == "PATCH"]
+    tool(fake, tmp_path).approve("RITM0010100", False)
+    assert approval["state"] == "approved"
+
+
+def test_reject_is_dry_without_apply_and_refuses_tickets_that_are_not_ours(fake, tmp_path):
+    ritm, approval = pending_ticket(fake)
+    tool(fake, tmp_path, apply=False).reject("RITM0010100")
+    assert approval["state"] == "requested" and not [w for w in fake.writes if w["method"] == "PATCH"]
+    other = fake.make_test_ticket("RITM0010101", short="open 443", intent=True)
+    with pytest.raises(Refused):
+        tool(fake, tmp_path).reject(other["number"])
