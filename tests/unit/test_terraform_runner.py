@@ -34,6 +34,16 @@ class FakeRun:
         return self.result
 
 
+class AwsRun(FakeRun):
+    """Answers `aws sts get-caller-identity` with an allowed account, everything else like FakeRun."""
+
+    def __call__(self, cmd, **kwargs):
+        if cmd[1:3] == ["sts", "get-caller-identity"]:
+            self.calls.append((cmd, kwargs))
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"Account": "123456789012"}), "")
+        return super().__call__(cmd, **kwargs)
+
+
 @pytest.fixture(autouse=True)
 def ambient(monkeypatch):
     for name, value in {
@@ -89,9 +99,9 @@ def test_other_commands_are_refused_and_nothing_runs(command):
 
 @pytest.mark.parametrize("command", ["init", "validate", "plan", "show"])
 def test_non_apply_commands_are_allowed_for_aws_too(command):
-    run = FakeRun(stdout="{}")
+    run = AwsRun(stdout="{}")
     R.run_terraform(command, [], AWS, "/work", runner=run)
-    assert len(run.calls) == 1
+    assert len(run.calls) == (2 if command == "plan" else 1)  # a plan is preceded by the caller-identity check
 
 
 def test_apply_is_refused_for_aws_even_when_allowed_and_nothing_runs():
@@ -130,7 +140,7 @@ def test_show_json_rejects_anything_but_a_json_object(stdout):
 
 
 def test_a_failing_terraform_raises_with_scrubbed_stderr():
-    run = FakeRun(stderr=f"Error: bad creds {REAL_KEY} {REAL_SECRET} {REAL_TOKEN}", returncode=1)
+    run = AwsRun(stderr=f"Error: bad creds {REAL_KEY} {REAL_SECRET} {REAL_TOKEN}", returncode=1)
     with pytest.raises(TerraformError) as err:
         R.plan(AWS, "/work", "p.bin", runner=run)
     text = str(err.value)

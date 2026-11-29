@@ -103,7 +103,7 @@ def test_the_ticket_state_follows_the_allowed_order_and_ends_closed():
     rec = wf.record(number)
     assert (rec.applied, rec.verified, rec.closed, rec.pr_state) == (True, True, True, "merged") and len(rec.checks) == 3
     assert wf.backend.ig_state(number) == IGState.CLOSED
-    assert wf.backend.writes.count("state") == 4  # approved, pr_open, verified, closed
+    assert wf.backend.writes.count("state") == 5  # proposed, approved, pr_open, verified, closed
     assert [s.status for s in ST.stages(wf.facts(number))] == ["done"] * 9
     assert ST.live_status(wf.facts(number)) == "Resolved and closed" and ST.summary(wf.facts(number)) == "Resolved and closed"
 
@@ -176,8 +176,9 @@ def test_a_merge_cannot_be_simulated_without_a_mock_scm():
 
 def test_the_mock_scm_makes_one_pull_request_per_ticket():
     scm = MockScm()
-    first = scm.open_pr("R1", "t", "b", {"a": 1})
-    assert scm.open_pr("R1", "t2", "b2", {"a": 2}) == first and scm._counter == 1
+    tf = {"sg_name": "web-sg", "ingress_rules": {"r": {"protocol": "tcp", "from_port": 22, "to_port": 22, "cidr": "10.0.0.0/24"}}}
+    first = scm.open_pr("RITM0000001", "t", "b", tf)
+    assert scm.open_pr("RITM0000001", "t2", "b2", tf) == first and scm._counter == 1
 
 
 def test_a_failing_check_never_opens_a_pull_request():
@@ -250,3 +251,109 @@ def test_the_store_round_trips_the_pull_request_part_and_upgrades_an_old_databas
     conn.close()
     with PortalStore(old) as store:
         assert store.get("R2").pr_state == "" and store.get("R2").activity == ()
+
+
+# ----- provenance, what was really merged, and the rollback note (fakes only) -----
+
+
+def make_prov(tmp_path, applier=None):
+    wf = make(applier)
+    wf.provenance_path = str(tmp_path / "prov.db")
+    return wf
+
+
+def test_a_provenance_record_is_made_with_the_pull_request_and_handed_to_the_applier(tmp_path):
+    wf = make_prov(tmp_path)
+    number = approved(wf)
+    from intentguard.provenance import plan_sha256
+    from intentguard.provenance_store import ReadOnlyProvenanceStore
+
+    rec = wf.record(number)
+    evidence = wf.backend.evidence(number)
+    with ReadOnlyProvenanceStore(wf.provenance_path) as store:
+        record = store.get(evidence.ticket.sys_id, plan_sha256(rec.plan))
+    assert record is not None and record.commit_sha == rec.pr["head_sha"] and record.intent_hash == evidence.binding.bound_hash
+    seen = []
+    original = wf.applier.apply
+    wf.applier.apply = lambda tfvars, ctx=None: (seen.append(ctx), original(tfvars, ctx))[1]
+    wf.simulate_merge(number)
+    wf.sync(number)
+    assert seen and seen[0].provenance == record and seen[0].commit_sha == rec.pr["head_sha"] and seen[0].is_attack is False and wf.record(number).closed is True
+
+
+def test_a_file_changed_before_the_merge_is_not_applied(tmp_path):
+    wf = make_prov(tmp_path)
+    number = approved(wf)
+    wf.scm.amend(number, b'{"port": 22}\n')
+    wf.simulate_merge(number)
+    out = wf.sync(number)
+    assert out[0].status == "blocked" and out[0].data["codes"] == ["MERGED_CONTENT_DIFFERS"]
+    assert wf.applier.applied == [] and wf.backend.ig_state(number) == IGState.BLOCKED and wf.record(number).closed is False
+
+
+def test_a_commit_pushed_after_the_check_is_not_applied_even_if_the_file_is_the_same(tmp_path):
+    wf = make_prov(tmp_path)
+    number = approved(wf)
+    wf.scm.amend(number, wf.scm.status(number).file_bytes)  # same bytes, a new head commit
+    wf.simulate_merge(number)
+    out = wf.sync(number)
+    assert out[0].status == "blocked" and "PROV_COMMIT_MISMATCH" in out[0].data["codes"] and wf.applier.applied == []
+
+
+def test_a_missing_provenance_record_blocks_the_apply_when_provenance_is_in_use(tmp_path):
+    wf = make_prov(tmp_path)
+    number = approved(wf)
+    wf.provenance_path = str(tmp_path / "other.db")  # a store that has no record of this plan
+    from intentguard.provenance_store import ProvenanceStore
+
+    ProvenanceStore(wf.provenance_path).close()
+    wf.simulate_merge(number)
+    out = wf.sync(number)
+    assert out[0].status == "blocked" and "GATE_NO_PROVENANCE" in out[0].data["codes"] and wf.applier.applied == []
+
+
+def test_without_a_provenance_store_the_merged_file_is_still_compared():
+    wf = make()
+    number = approved(wf)
+    wf.scm.amend(number, b'{"port": 22}\n')
+    wf.simulate_merge(number)
+    assert wf.sync(number)[0].data["codes"] == ["MERGED_CONTENT_DIFFERS"]
+
+
+def test_a_failed_verification_writes_a_rollback_note_on_the_ticket():
+    wf = make(MockApplier(verify_ok=False))
+    number = approved(wf)
+    wf.simulate_merge(number)
+    wf.sync(number)
+    notes = wf.backend._rec(number)["notes"]
+    assert any(n.startswith("Rollback") for n in notes) and any(n.startswith("Verification failed") for n in notes)
+
+
+def test_a_request_whose_intent_differed_from_the_form_is_never_applied():
+    wf = make()
+    number = approved(wf)
+    wf._update(number, matches_form=None)
+    wf.simulate_merge(number)
+    assert wf.sync(number)[0].data["codes"] == ["ATTACK_CASE_NO_APPLY"] and wf.applier.applied == []
+
+
+def test_the_ticket_starts_from_an_empty_state_like_the_real_instance_and_passes_through_proposed():
+    """Observed on the PDI: the intent write leaves u_ig_state empty and the graph allows only (none) -> proposed first.
+    A workflow that asked for approved straight away would be refused there (the move would silently not happen)."""
+    wf = make()
+    number = wf.submit(dict(DEFAULT_FORM))[0].data["number"]
+    assert wf.backend.ig_state(number) == IGState.PROPOSED
+    wf2 = make()
+    n2 = wf2.submit(dict(DEFAULT_FORM))[0].data["number"]
+    wf2.backend._rec(n2)["ig_state"] = None  # a ticket whose state was never written
+    wf2._move(n2, IGState.APPROVED)
+    assert wf2.backend.ig_state(n2) == IGState.APPROVED
+
+
+def test_a_closed_ticket_is_not_checked_again():
+    wf = make()
+    number = approved(wf)
+    wf.simulate_merge(number)
+    wf.sync(number)
+    out = wf.recheck(number)
+    assert out.status == "refused" and out.message == "the ticket is closed"

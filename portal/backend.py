@@ -63,10 +63,6 @@ class PortalMock(MockBackend):
     def pending_approvals(self) -> list[RequestRow]:
         return [row for row in self.list_requests() if self._tickets[row.number]["approval"] == "requested"]
 
-    def write_intent(self, number: str, intent) -> None:
-        super().write_intent(number, intent)
-        self._tickets[number]["ig_state"] = IGState.PROPOSED
-
     def ig_state(self, number: str) -> IGState | None:
         return self._rec(number).get("ig_state")
 

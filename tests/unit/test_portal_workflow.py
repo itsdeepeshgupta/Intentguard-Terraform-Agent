@@ -119,7 +119,7 @@ def test_submit_creates_the_ticket_and_the_agent_proposes_the_intent():
     wf = make()
     results, number = submit(wf)
     assert [r.step for r in results] == ["request", "intent"] and all(r.ok for r in results) and results[1].data["matches_form"] is True
-    assert wf.backend.writes == ["order", "intent"] and wf.record(number).matches_form is True
+    assert wf.backend.writes == ["order", "intent", "state"] and wf.record(number).matches_form is True
     assert statuses(wf, number)["Approval"] == "current"
 
 
@@ -129,7 +129,7 @@ def test_the_manager_approval_runs_the_whole_automation_to_a_pass():
     results = wf.decide(number, True)
     assert [(r.step, r.status) for r in results] == [("approval", "done"), ("record", "done"), ("plan", "done"), ("check", "done")]
     assert results[-1].message == "PASS" and wf.record(number).passed is True and wf.record(number).summary == "PASS: approval and plan both match"
-    assert wf.backend.writes == ["order", "intent", "binding", "state", "note", "note"]
+    assert wf.backend.writes == ["order", "intent", "state", "binding", "state", "note", "note"]
     assert [s.status for s in ST.stages(wf.facts(number))] == ["done"] * 6 + ["pending"] * 3
     assert wf.backend._rec(number)["notes"] == ["Approval recorded. The Terraform agent is preparing the change.", "IntentGuard plan gate: PASS: approval and plan both match"]
 

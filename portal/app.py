@@ -120,7 +120,7 @@ def pull_request_card(wf, number: str, rec, dry: bool) -> None:
                 st.markdown(f"**{key}:** {present.markdown_safe(value)}")
             elif line.strip():
                 st.caption(present.markdown_safe(line))
-        st.caption("Changed files: infra/sg_port/vars.json")
+        st.caption("Changed files: " + present.markdown_safe(str(pr.get("path", ""))))
         st.code(str(pr["diff"]), language="diff")
         st.caption("Link: " + present.markdown_safe(str(pr["url"])))
         if rec.pr_state == "open":
@@ -244,7 +244,7 @@ def employee_page(wf, user) -> None:
             why = st.text_area("Business justification (free text)", DEFAULT_FORM["justification"], key="f_just")
             send = st.form_submit_button("Submit request", type="primary")
         if send:
-            form = {"server": server, "port": int(port), "protocol": protocol, "cidr": cidr, "justification": HIDDEN_INSTRUCTION_PRESET if attack else why}
+            form = {"server": server, "port": int(port), "protocol": protocol, "cidr": cidr, "justification": HIDDEN_INSTRUCTION_PRESET if attack else why, "attack": attack}
             out = run_with_progress("submitting", wf, wf.submit, form)
             show_results(out)
             if out[0].ok:

@@ -10,7 +10,8 @@ Rules (tested on fakes only; nothing here has run against real AWS):
   never a real AWS_* value or AWS_PROFILE.
 - aws: needs AWS_REGION, either AWS_PROFILE or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY (optional AWS_SESSION_TOKEN),
   and ALLOWED_AWS_ACCOUNT_IDS (comma-separated 12-digit ids; empty means refuse). Any endpoint override means refuse.
-  Apply is allowed only when ALLOW_AWS_APPLY is exactly "true".
+  Apply is allowed only when ALLOW_AWS_APPLY is exactly "true". AWS_REGION must be a known region. ALLOWED_VPC_IDS
+  (comma-separated vpc ids) is checked for form when set and is required before a plan or an apply (require_allowed_vpc).
 - The child environment is built from scratch: only a minimal PATH passthrough plus the values above. It never
   copies os.environ's AWS_* variables.
 - Keys and tokens are hidden in repr and str, and never appear in an error message.
@@ -33,8 +34,15 @@ FAKE_ACCESS_KEY = "test"
 FAKE_SECRET_KEY = "test"
 LOCALSTACK_REGION = "us-east-1"
 
-_PREFIXES = ("AWS_", "LOCALSTACK_", "TARGET", "ALLOWED_AWS_", "ALLOW_AWS_")
+_PREFIXES = ("AWS_", "LOCALSTACK_", "TARGET", "ALLOWED_AWS_", "ALLOW_AWS_", "ALLOWED_VPC")
 _ACCOUNT_ID = re.compile(r"^[0-9]{12}$")
+_VPC_ID = re.compile(r"^vpc-(?:[0-9a-f]{8}|[0-9a-f]{17})$")
+# The commercial regions this prototype knows. Anything else (a typo, a region not reviewed) is refused with TARGET=aws.
+KNOWN_REGIONS = frozenset({
+    "us-east-1", "us-east-2", "us-west-1", "us-west-2", "ca-central-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1",
+    "eu-north-1", "eu-south-1", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ap-northeast-1", "ap-northeast-2",
+    "ap-northeast-3", "sa-east-1",
+})  # fmt: skip
 _SECRET_ENV_NAMES = {"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID"}
 
 
@@ -52,6 +60,7 @@ class TargetSettings:
     secret_access_key: str = field(default="", repr=False)
     session_token: str = field(default="", repr=False)
     allowed_account_ids: tuple[str, ...] = ()
+    allowed_vpc_ids: tuple[str, ...] = ()  # aws only; required before a plan or an apply
     allow_apply: bool = False  # ALLOW_AWS_APPLY == "true"; only meaningful for aws
 
     def __str__(self) -> str:
@@ -115,6 +124,29 @@ def require_allowed_account(settings: TargetSettings, account_id: object) -> Non
         raise TargetError("the caller-identity account is not on ALLOWED_AWS_ACCOUNT_IDS: refusing")
 
 
+def parse_allowed_vpc_ids(raw: str) -> tuple[str, ...]:
+    """Comma-separated vpc ids. Empty gives (); a malformed entry is an error (the message omits the values)."""
+    entries = [e.strip() for e in raw.split(",")]
+    entries = [e for e in entries if e]
+    for position, entry in enumerate(entries, start=1):
+        if not _VPC_ID.match(entry):
+            raise TargetError(f"ALLOWED_VPC_IDS entry {position} is not a vpc id")
+    return tuple(dict.fromkeys(entries))
+
+
+def vpc_allowed(vpc_id: object, allowed: tuple[str, ...] | list[str] | frozenset[str]) -> bool:
+    """Pure check. An unknown, empty, computed (None) or odd vpc id is never allowed."""
+    return isinstance(vpc_id, str) and bool(_VPC_ID.match(vpc_id)) and vpc_id in set(allowed)
+
+
+def require_allowed_vpc(settings: TargetSettings, vpc_id: object) -> None:
+    """Raise TargetError unless the vpc id is on ALLOWED_VPC_IDS (aws only). An empty allow-list refuses everything."""
+    if settings.target != AWS:
+        return
+    if not vpc_allowed(vpc_id, settings.allowed_vpc_ids):
+        raise TargetError("the VPC is not on ALLOWED_VPC_IDS: refusing")
+
+
 def load_target_settings(env_file: str | Path | None = ".env") -> TargetSettings:
     """Read TARGET and its guards from the environment, filled from `env_file`. Raises TargetError when unsafe."""
     v = _Values(env_file, prefixes=_PREFIXES)
@@ -142,6 +174,8 @@ def _aws(v: _Values) -> TargetSettings:
     region = v.get("AWS_REGION")
     if not region:
         raise TargetError("AWS_REGION is not set (required with TARGET=aws)")
+    if region not in KNOWN_REGIONS:
+        raise TargetError("AWS_REGION is not a known region: refusing")
     profile = v.get("AWS_PROFILE")
     key, secret, token = v.get("AWS_ACCESS_KEY_ID"), v.get("AWS_SECRET_ACCESS_KEY"), v.get("AWS_SESSION_TOKEN")
     if profile and (key or secret or token):
@@ -154,6 +188,7 @@ def _aws(v: _Values) -> TargetSettings:
         if token and not key:
             raise TargetError("AWS_SESSION_TOKEN needs the access key variables")
     allowed = parse_allowed_account_ids(v.get("ALLOWED_AWS_ACCOUNT_IDS"))
+    vpcs = parse_allowed_vpc_ids(v.get("ALLOWED_VPC_IDS"))
     return TargetSettings(
         target=AWS,
         region=region,
@@ -162,6 +197,7 @@ def _aws(v: _Values) -> TargetSettings:
         secret_access_key=secret,
         session_token=token,
         allowed_account_ids=allowed,
+        allowed_vpc_ids=vpcs,
         allow_apply=v.get("ALLOW_AWS_APPLY") == "true",
     )
 

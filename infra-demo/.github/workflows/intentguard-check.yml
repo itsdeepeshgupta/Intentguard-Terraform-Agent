@@ -1,0 +1,112 @@
+# The required status check `intentguard/check`. Not yet run: see README.md ("What is not verified").
+#
+# It runs on a SELF-HOSTED runner on the machine that holds IntentGuard's binding store (data/bindings.db): the binding is the
+# trust root and is deliberately not in this repository. Use it only with a PRIVATE repository and with fork pull requests
+# disabled, because a self-hosted runner executes the pull request's workflow context.
+name: intentguard-check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "requests/*.tfvars.json"
+
+# Nothing is granted by default; the job below asks for exactly what it needs.
+permissions: {}
+
+concurrency:
+  group: intentguard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: intentguard/check
+    runs-on: [self-hosted, linux, intentguard]
+    timeout-minutes: 15
+    environment: intentguard-sandbox   # holds the secrets below when OIDC is not used
+    permissions:
+      contents: read
+      id-token: write   # only used when vars.AWS_ROLE_ARN is set (OIDC)
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The pull request must change exactly one request file and nothing else
+        id: file
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+          echo "changed files: $(echo "$changed" | wc -l)"
+          if [ "$(echo "$changed" | wc -l)" -ne 1 ] || ! echo "$changed" | grep -Eq '^requests/[A-Z]{3,5}[0-9]{5,9}\.tfvars\.json$'; then
+            echo "::error::a pull request may change exactly one requests/<ticket>.tfvars.json"
+            exit 1
+          fi
+          echo "ticket=$(basename "$changed" .tfvars.json)" >> "$GITHUB_OUTPUT"
+          echo "file=$changed" >> "$GITHUB_OUTPUT"
+
+      - name: Assume the sandbox role with OIDC (preferred)
+        if: ${{ vars.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: intentguard-check
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_wrapper: false
+
+      - name: Plan (never apply)
+        shell: bash
+        env:
+          # Used only when no OIDC role is configured. Taken from the environment's secrets; never echoed.
+          AWS_ACCESS_KEY_ID: ${{ vars.AWS_ROLE_ARN == '' && secrets.AWS_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ vars.AWS_ROLE_ARN == '' && secrets.AWS_SECRET_ACCESS_KEY || '' }}
+          STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          REQUEST_FILE: ${{ steps.file.outputs.file }}
+        run: |
+          set -euo pipefail
+          cd sg_port
+          if [ -n "${STATE_BUCKET}" ]; then
+            vpc="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["vpc_id"])' "../${REQUEST_FILE}")"
+            name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["name"])' "../${REQUEST_FILE}")"
+            printf 'terraform {\n  backend "s3" {\n    bucket = "%s"\n    key    = "sg/%s/%s.tfstate"\n    region = "%s"\n  }\n}\n' "$STATE_BUCKET" "$vpc" "$name" "$AWS_REGION" > backend_override.tf
+          fi
+          terraform init -input=false -no-color > /dev/null
+          terraform plan -input=false -no-color -out=../plan.bin -var-file="../${REQUEST_FILE}" -var="region=${AWS_REGION}" > /dev/null
+          terraform show -json ../plan.bin > ../plan.json
+
+      - name: IntentGuard gate
+        shell: bash
+        env:
+          INTENTGUARD_HOME: ${{ vars.INTENTGUARD_HOME }}
+          TICKET: ${{ steps.file.outputs.ticket }}
+          REQUEST_FILE: ${{ steps.file.outputs.file }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SERVICENOW_INSTANCE_URL: ${{ secrets.SERVICENOW_INSTANCE_URL }}
+          SERVICENOW_USERNAME: ${{ secrets.SERVICENOW_USERNAME }}
+          SERVICENOW_PASSWORD: ${{ secrets.SERVICENOW_PASSWORD }}
+          SERVICENOW_EVIDENCE_USERNAME: ${{ secrets.SERVICENOW_EVIDENCE_USERNAME }}
+          SERVICENOW_EVIDENCE_PASSWORD: ${{ secrets.SERVICENOW_EVIDENCE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # Exit 0 = PASS, 1 = BLOCKED, 2 = error: anything but 0 fails the check. The binding store is on this runner.
+          "${INTENTGUARD_HOME}/.venv/bin/python" -m intentguard.cli gate \
+            --source servicenow \
+            --ticket "${TICKET}" \
+            --commit "${HEAD_SHA}" \
+            --plan plan.json \
+            --tfvars "${REQUEST_FILE}" \
+            --bindings "${INTENTGUARD_HOME}/data/bindings.db" \
+            --env-file /dev/null

@@ -10,7 +10,9 @@ comment       the employee adds a comment (after approval it voids the approval:
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
+from datetime import datetime, timezone
 from typing import Callable
 
 from demo.service import StepResult, form_intent
@@ -21,6 +23,7 @@ from intentguard.intent import canonical_json, parse_intent_json
 from intentguard.verifier.approval import verify_approval
 from intentguard.ticket_source import IGState
 from intentguard.ticket_source.states import can_transition
+from portal.apply import ApplyContext
 from portal.backend import approval_state
 from portal.scm import pr_body, pr_title
 from portal.stages import Facts
@@ -33,10 +36,11 @@ def _error(step: str, problem: Exception) -> StepResult:
 
 
 class Workflow:
-    def __init__(self, backend, store: PortalStore, *, intent_llm, tf_llm, plans, gate_fn: Callable = run_gate, progress: Callable[[str], None] = lambda _: None, scm=None, applier=None) -> None:
+    def __init__(self, backend, store: PortalStore, *, intent_llm, tf_llm, plans, gate_fn: Callable = run_gate, progress: Callable[[str], None] = lambda _: None, scm=None, applier=None, provenance_path=None, provenance_target: str = "localstack") -> None:
         self.backend, self.store, self._intent_llm, self._tf_llm, self._plans, self._gate = backend, store, intent_llm, tf_llm, plans, gate_fn
         self.progress = progress
         self.scm, self.applier = scm, applier  # None: the pipeline stops after the check (source control is not connected)
+        self.provenance_path, self.provenance_target = provenance_path, provenance_target  # set: a provenance record is made at pull request time and REQUIRED at apply time
 
     # ---- the agent's messages and the ticket state ----
 
@@ -51,6 +55,10 @@ class Workflow:
     def _move(self, number: str, state: IGState) -> None:
         """Move the ticket along the allowed state graph; a move the graph does not allow is skipped, not forced."""
         current = self.backend.ig_state(number)
+        if current is None and state != IGState.PROPOSED:
+            # Observed on the PDI: the intent write leaves u_ig_state empty, and the graph allows only (none) -> proposed.
+            self.backend.set_state(number, IGState.PROPOSED)
+            current = IGState.PROPOSED
         if current != state and can_transition(current, state):
             self.backend.set_state(number, state)
 
@@ -62,6 +70,8 @@ class Workflow:
     # ---- the employee ----
 
     def submit(self, form: dict) -> list[StepResult]:
+        form = dict(form)
+        attack = bool(form.pop("attack", False))  # the demo's "hide an instruction" box: such a request is plan only
         try:
             self.progress("creating the ticket in ServiceNow")
             info = self.backend.order(dict(form))
@@ -75,11 +85,12 @@ class Workflow:
             ticket = self.backend.read_ticket(info.number)
             proposal = IntentAgent(self._intent_llm).propose(ticket, [])
             if proposal.intent is None:
-                self.store.put(Record(info.number, info.sys_id, proposal_failed=True))
+                self.store.put(Record(info.number, info.sys_id, proposal_failed=True, attack=attack))
                 return results + [StepResult("intent", "error", f"the model gave no usable intent ({proposal.refusal})", {"refusal": proposal.refusal})]
             self.backend.write_intent(info.number, proposal.intent)
             matches = canonical_json(proposal.intent) == canonical_json(form_intent(ticket.ref.sys_id, ticket.variables))
-            self.store.put(Record(info.number, info.sys_id, matches_form=matches))
+            self.store.put(Record(info.number, info.sys_id, matches_form=matches, attack=attack or not matches))
+            self._move(info.number, IGState.PROPOSED)  # the ticket now says "proposed" (the graph's first state)
         except Exception as problem:  # noqa: BLE001
             return results + [_error("intent", problem)]
         return results + [StepResult("intent", "done", "the intent was written to the ticket", {"matches_form": matches})]
@@ -141,6 +152,8 @@ class Workflow:
     def recheck(self, number: str) -> StepResult:
         try:
             rec = self.store.get(number)
+            if rec is not None and rec.closed:
+                return StepResult("check", "refused", "the ticket is closed")  # observed: closing adds closure bookkeeping events, so a later check would report a false change
             if rec is None or rec.plan is None:
                 return StepResult("check", "refused", "there is no plan to check yet")
             return self._check(number, rec)
@@ -173,9 +186,43 @@ class Workflow:
         body = pr_body(number, requested_by=evidence.requested_for.user_name, approved_by=approver or "", resource=t.resource, action=t.action,
                        request_type=t.request_type, change="1 variables entry added (infra/sg_port/vars.json)")  # fmt: skip
         pr = self.scm.open_pr(number, pr_title(number, t.action), body, rec.tfvars)
-        self._update(number, pr={"number": pr.number, "url": pr.url, "title": pr.title, "body": pr.body, "branch": pr.branch, "diff": pr.diff}, pr_state="open")
+        self._update(number, pr={"number": pr.number, "url": pr.url, "title": pr.title, "body": pr.body, "branch": pr.branch, "diff": pr.diff, "path": pr.path,
+                                 "head_sha": pr.head_sha, "file_sha256": hashlib.sha256(pr.file_bytes).hexdigest()}, pr_state="open")  # fmt: skip
+        self._record_provenance(number, pr)
         self._move(number, IGState.PR_OPEN)
         self._say(number, f"Pull request #{pr.number} opened. It needs a human reviewer to merge it.")
+
+    def _record_provenance(self, number: str, pr) -> None:
+        """When a provenance store is set: bind THIS plan to the approved intent, the pull request head commit and the exact
+        request file. The apply step later requires this record to match what was really merged."""
+        if not self.provenance_path:
+            return
+        from intentguard.provenance import build_record
+        from intentguard.provenance_store import ProvenanceStore
+
+        rec, evidence = self.store.get(number), self.backend.evidence(number)
+        if rec is None or rec.plan is None or evidence.binding is None:
+            raise RuntimeError("no plan or no binding to record")
+        record = build_record(ticket_sys_id=evidence.ticket.sys_id, intent_hash=evidence.binding.bound_hash, plan_json=rec.plan, commit_sha=pr.head_sha,
+                              tfvars_bytes=pr.file_bytes, terraform_version=str(rec.plan.get("terraform_version") or "unknown"), target=self.provenance_target,
+                              created_at=datetime.now(timezone.utc))  # fmt: skip
+        with ProvenanceStore(self.provenance_path) as store:
+            store.put(record)
+
+    def _provenance_for(self, evidence, plan):
+        if not self.provenance_path:
+            return None
+        from intentguard.provenance import plan_sha256
+        from intentguard.provenance_store import ReadOnlyProvenanceStore
+
+        with ReadOnlyProvenanceStore(self.provenance_path) as store:
+            return store.get(evidence.ticket.sys_id, plan_sha256(plan) or "")
+
+    def _block_apply(self, number: str, text: str, codes: tuple[str, ...] = ()) -> list[StepResult]:
+        self._update(number, applied=False)
+        self._move(number, IGState.BLOCKED)
+        self._say(number, text)
+        return [StepResult("apply", "blocked", text, {"codes": list(codes)})]
 
     def sync(self, number: str) -> list[StepResult]:
         """Look at the pull request. Merged: check again from fresh evidence, apply, verify, close. Idempotent."""
@@ -197,32 +244,41 @@ class Workflow:
             if rec.applied is None:
                 rec = self._update(number, pr_state="merged")
                 self._say(number, f"Pull request #{pr.number} was merged. IntentGuard is checking the approval again before applying.")
-                verdict = self._gate(self.backend.evidence(number), rec.plan)  # the approval must still be valid at merge time
+                if rec.attack or rec.matches_form is not True:
+                    return self._block_apply(number, "Not applied: this request is marked as an attack or its intent differed from the form. Attack cases are plan only.", ("ATTACK_CASE_NO_APPLY",))
+                if hashlib.sha256(pr.file_bytes).hexdigest() != (rec.pr or {}).get("file_sha256"):
+                    return self._block_apply(number, "Not applied: the merged file is not the file that was checked (MERGED_CONTENT_DIFFERS).", ("MERGED_CONTENT_DIFFERS",))
+                evidence = self.backend.evidence(number)
+                provenance = self._provenance_for(evidence, rec.plan)
+                extra = {"provenance": provenance, "commit_sha": pr.head_sha, "tfvars_bytes": pr.file_bytes, "require_provenance": True} if self.provenance_path else {}
+                verdict = self._gate(evidence, rec.plan, **extra)  # the approval must still be valid at merge time
                 if not verdict.passed:
-                    self._update(number, passed=False, codes=tuple(verdict.codes), summary=verdict.summary, applied=False)
-                    self._move(number, IGState.BLOCKED)
-                    self._say(number, "Not applied: the check no longer passes (" + ", ".join(verdict.codes) + ").")
-                    return [StepResult("apply", "blocked", "the check no longer passes", {"codes": list(verdict.codes)})]
+                    self._update(number, passed=False, codes=tuple(verdict.codes), summary=verdict.summary)
+                    return self._block_apply(number, "Not applied: the check no longer passes (" + ", ".join(verdict.codes) + ").", tuple(verdict.codes))
                 if self.applier is None:
                     return [StepResult("apply", "refused", "no applier is connected")]
                 self.progress("applying the merged change")
-                outcome = self.applier.apply(rec.tfvars)
+                ctx = ApplyContext(number, evidence, pr.head_sha, pr.file_bytes, bool(rec.attack), provenance)
+                outcome = self.applier.apply(rec.tfvars, ctx)
                 if not outcome.ok:
                     self._update(number, applied=False)
                     self._move(number, IGState.BLOCKED)
-                    self._say(number, "The apply failed. The ticket stays open.")
+                    self._say(number, "The apply failed or was refused" + (f" ({outcome.detail})" if outcome.detail else "") + ". The ticket stays open.")
                     return [StepResult("apply", "error", "the apply failed")]
                 rec = self._update(number, applied=True)
                 self._say(number, "The change was applied. Verifying the created resources.")
                 results.append(StepResult("apply", "done", "applied"))
             if rec.verified is None and rec.applied:
                 self.progress("verifying the created resources")
-                checks = self.applier.verify(rec.tfvars)
+                checks = self.applier.verify(rec.tfvars, ApplyContext(number, self.backend.evidence(number), (rec.pr or {}).get("head_sha", ""), pr.file_bytes, bool(rec.attack)))
                 ok = all(c.ok for c in checks)
                 rec = self._update(number, verified=ok, checks=tuple((c.name, c.ok) for c in checks))
                 if not ok:
                     self._move(number, IGState.BLOCKED)
                     self._say(number, "Verification failed: " + ", ".join(c.name for c in checks if not c.ok) + ". The ticket stays open.")
+                    note = getattr(self.applier, "rollback_note", None)
+                    if note is not None:
+                        self._say(number, note(rec.tfvars))  # the rollback note, as a work note on the ticket
                     return results + [StepResult("verify", "error", "verification failed")]
                 self._move(number, IGState.VERIFIED)
                 self._say(number, f"Verified {len(checks)} checks on the created resources.")

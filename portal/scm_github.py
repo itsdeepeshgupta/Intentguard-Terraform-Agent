@@ -1,0 +1,122 @@
+"""GitHub as the source-control backend (REST over httpx). Tested on a fake GitHub server only: **not yet run against GitHub.**
+
+Rules:
+- GITHUB_TOKEN and GITHUB_REPO come from the environment (or the .env file) and nowhere else. The token is hidden in repr and
+  str, is sent only in the Authorization header, and never appears in an error, a log line, the ticket or the dashboard.
+- Only the repository named in GITHUB_REPO is ever addressed: every request path must start with /repos/<that repo>.
+- One pull request per ticket, on a branch named from the ticket (intentguard/<ticket>). It writes exactly one file, the
+  request file requests/<ticket>.tfvars.json, and nothing else.
+- This class has no merge, no approve, no force-push and no delete: a human merges. It only polls the status.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+from intentguard.config import ConfigError, _Values
+from portal.demo_vars import render_request_file, request_file_name, to_request_vars
+from portal.scm import PullRequest, diff_text
+
+API = "https://api.github.com"
+_REPO = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+
+
+class ScmError(ConfigError):
+    """A GitHub call failed or was refused. Fixed text and a status code only: never a token, a header or a response body."""
+
+
+@dataclass(frozen=True)
+class GithubSettings:
+    repo: str
+    token: str = field(repr=False)
+
+    def __str__(self) -> str:
+        return f"GithubSettings(repo={self.repo!r})"
+
+
+def load_github_settings(env_file: str | Path | None = ".env") -> GithubSettings:
+    v = _Values(env_file, prefixes=("GITHUB_",))
+    repo, token = v.get("GITHUB_REPO"), v.get("GITHUB_TOKEN")
+    if not token:
+        raise ScmError("GITHUB_TOKEN is not set (see .env.example)")
+    if not _REPO.match(repo):
+        raise ScmError("GITHUB_REPO must look like owner/name")
+    return GithubSettings(repo=repo, token=token)
+
+
+class GithubScm:
+    label = "github"
+
+    def __init__(self, settings: GithubSettings, vpc_id: str, *, client: httpx.Client | None = None) -> None:
+        self._s, self._vpc = settings, vpc_id
+        self._http = client or httpx.Client(base_url=API, timeout=30.0)
+        self._base = f"/repos/{settings.repo}"
+
+    def __repr__(self) -> str:
+        return f"GithubScm(repo={self._s.repo!r})"
+
+    # ----- the one place a request is made -----
+
+    def _call(self, method: str, path: str, *, ok: tuple[int, ...] = (200, 201), params: dict | None = None, json: dict | None = None) -> httpx.Response:
+        if method not in ("GET", "POST", "PUT") or not (path == self._base or path.startswith(self._base + "/")):
+            raise ScmError("refused: only this repository may be addressed, and only to read, create a branch, write the request file or open a pull request")
+        if re.search(r"/pulls/[0-9]+/(merge|reviews|requested_reviewers)", path):
+            raise ScmError("refused: a human merges and reviews")
+        try:
+            response = self._http.request(method, path, params=params, json=json, headers={"Authorization": f"Bearer {self._s.token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+        except httpx.HTTPError as problem:
+            raise ScmError(f"github could not be reached ({type(problem).__name__})") from None
+        if response.status_code not in ok:
+            raise ScmError(f"github answered {response.status_code} to {method} {path.split('/', 3)[-1][:40]}")
+        return response
+
+    @staticmethod
+    def _branch(ticket: str) -> str:
+        request_file_name(ticket)  # validates the ticket number
+        return f"intentguard/{ticket.lower()}"
+
+    def _find(self, ticket: str, state: str = "all") -> dict | None:
+        owner = self._s.repo.split("/")[0]
+        rows = self._call("GET", f"{self._base}/pulls", params={"head": f"{owner}:{self._branch(ticket)}", "state": state, "per_page": 5}).json()
+        return rows[0] if isinstance(rows, list) and rows else None
+
+    def _file(self, path: str, ref: str) -> bytes:
+        data = self._call("GET", f"{self._base}/contents/{path}", params={"ref": ref}).json()
+        return base64.b64decode(data.get("content", "")) if isinstance(data, dict) else b""
+
+    def _to_pr(self, row: dict, path: str) -> PullRequest:
+        merged = bool(row.get("merged_at"))
+        state = "merged" if merged else ("closed" if row.get("state") == "closed" else "open")
+        head = str(row["head"]["sha"])
+        ref = str(row.get("merge_commit_sha") or head) if merged else head
+        data = self._file(path, ref)
+        user = (row.get("merged_by") or {}).get("login", "") if merged else ""
+        return PullRequest(int(row["number"]), str(row["html_url"]), str(row["title"]), str(row.get("body") or ""), str(row["head"]["ref"]), diff_text(data) if data else "",
+                           state=state, merged_by=str(user), path=path, head_sha=head, file_bytes=data)  # fmt: skip
+
+    # ----- the ScmBackend interface -----
+
+    def open_pr(self, ticket: str, title: str, body: str, tfvars: dict) -> PullRequest:
+        path, branch = request_file_name(ticket), self._branch(ticket)
+        data = render_request_file(to_request_vars(tfvars, self._vpc))
+        existing = self._find(ticket)
+        if existing is not None:
+            return self._to_pr(existing, path)  # one pull request per ticket
+        base = self._call("GET", self._base).json()["default_branch"]
+        sha = self._call("GET", f"{self._base}/git/ref/heads/{base}").json()["object"]["sha"]
+        self._call("POST", f"{self._base}/git/refs", ok=(201, 422), json={"ref": f"refs/heads/{branch}", "sha": sha})  # 422: the branch exists already
+        self._call("PUT", f"{self._base}/contents/{path}", json={"message": f"{ticket}: request file", "content": base64.b64encode(data).decode("ascii"), "branch": branch})
+        row = self._call("POST", f"{self._base}/pulls", json={"title": title, "head": branch, "base": base, "body": body}).json()
+        return self._to_pr(row, path)
+
+    def status(self, ticket: str) -> PullRequest | None:
+        row = self._find(ticket)
+        if row is None:
+            return None
+        full = self._call("GET", f"{self._base}/pulls/{int(row['number'])}").json()  # the list view has no merged_by or merge_commit_sha
+        return self._to_pr(full, request_file_name(ticket))

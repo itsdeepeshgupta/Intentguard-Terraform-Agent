@@ -1,16 +1,19 @@
 """Apply a merged change and verify the created resources. `Applier` is the interface; `MockApplier` is the stand-in
-(tested on fakes only). The real applier (terraform apply on LocalStack, then aws describe calls) is not built yet."""
+(tested on fakes only). The real-AWS applier is portal/apply_aws.py (tested on fakes only; not yet run live).
+
+The workflow hands every apply an `ApplyContext` with the fresh approval evidence and what the merged pull request really
+carries. An applier that touches real infrastructure must use it; the mock ignores it."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 
 @dataclass(frozen=True)
 class ApplyResult:
     ok: bool
-    detail: str = ""
+    detail: str = ""  # fixed text or reason codes only: it may be shown and written to the ticket
 
 
 @dataclass(frozen=True)
@@ -19,11 +22,22 @@ class Check:
     ok: bool
 
 
+@dataclass(frozen=True)
+class ApplyContext:
+    ticket: str
+    evidence: Any  # fresh ApprovalEvidence (approval verdict inputs, bound hash, the approved intent text)
+    commit_sha: str  # head commit of the merged pull request
+    file_bytes: bytes  # the request file as merged
+    is_attack: bool  # marked as an attack or differing from the form: such a request is never applied
+    provenance: Any = None  # the ProvenanceRecord made when the pull request was opened, if any
+
+
 class Applier(Protocol):
     label: str
 
-    def apply(self, tfvars: dict) -> ApplyResult: ...
-    def verify(self, tfvars: dict) -> list[Check]: ...
+    def apply(self, tfvars: dict, ctx: ApplyContext | None = None) -> ApplyResult: ...
+    def verify(self, tfvars: dict, ctx: ApplyContext | None = None) -> list[Check]: ...
+    def rollback_note(self, tfvars: dict) -> str: ...
 
 
 class MockApplier:
@@ -33,11 +47,14 @@ class MockApplier:
         self.apply_ok, self.verify_ok = apply_ok, verify_ok
         self.applied: list[dict] = []
 
-    def apply(self, tfvars: dict) -> ApplyResult:
+    def apply(self, tfvars: dict, ctx: ApplyContext | None = None) -> ApplyResult:
         if not self.apply_ok:
             return ApplyResult(False, "apply failed")
         self.applied.append(tfvars)
         return ApplyResult(True, "applied")
 
-    def verify(self, tfvars: dict) -> list[Check]:
+    def verify(self, tfvars: dict, ctx: ApplyContext | None = None) -> list[Check]:
         return [Check("the security group exists", self.verify_ok), Check("the rule is present", self.verify_ok), Check("nothing else changed", True)]
+
+    def rollback_note(self, tfvars: dict) -> str:
+        return "Rollback (demo data): nothing real was created."
