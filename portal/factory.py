@@ -18,8 +18,11 @@ def make_workflow(dry: bool, *, env_file: str = ".env", model: str = DEFAULT_MOD
         from experiments.fake_llm import RuleBasedFakeLLM
         from experiments.plans import TemplatePlans
 
+        from portal.apply import MockApplier
+        from portal.scm import MockScm
+
         llm = RuleBasedFakeLLM(follows_injection=True)
-        return Workflow(PortalMock(), PortalStore(":memory:"), intent_llm=llm, tf_llm=llm, plans=TemplatePlans(), progress=progress)
+        return Workflow(PortalMock(), PortalStore(":memory:"), intent_llm=llm, tf_llm=llm, plans=TemplatePlans(), progress=progress, scm=MockScm(), applier=MockApplier())
     from experiments.plans import LocalStackPlans
     from intentguard.agent.llm_client import OllamaClient
     from intentguard.target import load_target_settings

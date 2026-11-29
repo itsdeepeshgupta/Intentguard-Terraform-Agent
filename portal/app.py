@@ -83,8 +83,81 @@ def verdict_box(rec) -> None:
         st.markdown(f"- **{code}**: {present.markdown_safe(text)}")
 
 
-def request_detail(wf, number: str, role: str) -> None:
+BADGE_COLOURS = {"Running pipeline": "blue", "Awaiting approval": "orange", "PR awaiting review": "violet", "PR merged, applying": "blue",
+                 "Verifying resources": "blue", "Resolved and closed": "green", "Blocked": "red"}  # fmt: skip
+
+
+def status_badge(facts) -> None:
+    label = ST.live_status(facts)
+    st.badge(label, color=BADGE_COLOURS[label])
+
+
+def triage_card(wf, number: str) -> None:
+    with st.container(border=True):
+        st.markdown("**Triage**  (TriageAgent: reads the catalog item and the form fields only)")
+        t = wf.triage_for(number)
+        if not t.known:
+            st.warning("This request type is not supported. Nothing was guessed.")
+            return
+        a, b, c = st.columns(3)
+        a.caption("Service")
+        a.markdown(f"**{present.markdown_safe(t.service)}**")
+        b.caption("Request type")
+        b.markdown(f"**{present.markdown_safe(t.request_type)}**")
+        c.caption("Resource")
+        c.markdown(f"**{present.markdown_safe(t.resource)}**")
+        st.caption("Action: " + present.markdown_safe(t.action))
+
+
+def pull_request_card(wf, number: str, rec, dry: bool) -> None:
+    pr = rec.pr
+    with st.container(border=True):
+        st.markdown(f"**Pull request #{int(pr['number'])}**  (TerraformAgent opened it; a human reviewer must merge it)")
+        st.markdown(present.markdown_safe(str(pr["title"])))
+        for line in str(pr["body"]).splitlines():
+            if line.startswith("**") and ":** " in line:
+                key, value = line[2:].split(":** ", 1)
+                st.markdown(f"**{key}:** {present.markdown_safe(value)}")
+            elif line.strip():
+                st.caption(present.markdown_safe(line))
+        st.caption("Changed files: infra/sg_port/vars.json")
+        st.code(str(pr["diff"]), language="diff")
+        st.caption("Link: " + present.markdown_safe(str(pr["url"])))
+        if rec.pr_state == "open":
+            st.info("Waiting for a human reviewer to merge. The required check is intentguard/check.")
+            if dry and st.button("Simulate the reviewer merging (Dry mode)", key=f"merge_{number}"):
+                wf.simulate_merge(number)
+                flash_rerun(run_with_progress("applying and verifying", wf, wf.sync, number))
+            if st.button("Refresh", key=f"refresh_{number}"):
+                flash_rerun(run_with_progress("looking at the pull request", wf, wf.sync, number))
+
+
+def result_card(rec) -> None:
+    if rec.applied is None:
+        return
+    with st.container(border=True):
+        st.markdown("**Apply and verify**  (VerifyAgent)")
+        (st.success if rec.applied else st.error)("applied" if rec.applied else "the apply failed")
+        for name, ok in rec.checks:
+            st.markdown(("✅ " if ok else "❌ ") + present.markdown_safe(name))
+    if rec.closed:
+        st.success("## Resolved and closed\nThe agent closed the ServiceNow ticket after the resources were verified.")
+
+
+def conversation_card(rec) -> None:
+    if rec is None or not rec.activity:
+        return
+    with st.container(border=True):
+        st.markdown("**Conversation**  (the agent's messages, also written to the ServiceNow ticket as work notes)")
+        for actor, text in rec.activity:
+            st.markdown(f"**{present.markdown_safe(actor)}:** {present.markdown_safe(text)}")
+
+
+def request_detail(wf, number: str, role: str, dry: bool = False) -> None:
     try:
+        known = wf.record(number)
+        if wf.scm is not None and known is not None and known.pr_state in ("open", "merged") and not known.closed:
+            wf.sync(number)  # follow the pull request: a merge is picked up here
         facts = wf.facts(number)
         evidence = wf.backend.evidence(number)
         ticket = wf.backend.read_ticket(number)
@@ -93,7 +166,12 @@ def request_detail(wf, number: str, role: str) -> None:
         return
     rec = wf.record(number)
     st.subheader(f"{present.markdown_safe(number)}: {ST.summary(facts)}")
+    status_badge(facts)
     stage_bar(ST.stages(facts))
+    try:
+        triage_card(wf, number)
+    except Exception as problem:  # noqa: BLE001
+        st.error(f"Triage could not be shown ({type(problem).__name__}).")
     left, right = st.columns(2)
     with left:
         st.caption("What the form says")
@@ -109,7 +187,13 @@ def request_detail(wf, number: str, role: str) -> None:
     if rec is not None and rec.plan:
         st.caption("Terraform plan (resource and action only)")
         st.table([{"resource": c.address, "action": c.action} for c in present.plan_changes(rec.plan)])
-    st.caption("Pull request and merge: GitHub comes next. These two stages are not built yet.")
+    if rec is not None and rec.pr:
+        pull_request_card(wf, number, rec, dry)
+        rec = wf.record(number)
+        result_card(rec)
+    elif wf.scm is None:
+        st.caption("Pull request and merge: source control is not connected yet (GitHub comes next).")
+    conversation_card(rec)
     if role in ("manager", "admin") and rec is not None and rec.plan:
         if st.button("Re-check now", key=f"recheck_{number}"):
             flash_rerun(run_with_progress("checking again", wf, wf.recheck, number))
@@ -173,7 +257,7 @@ def employee_page(wf, user) -> None:
         numbers = [r.number for r in rows]
         default = numbers.index(st.session_state.selected) if st.session_state.get("selected") in numbers else 0
         chosen = st.selectbox("Request", numbers, index=default, key="mine_select")
-        request_detail(wf, chosen, "employee")
+        request_detail(wf, chosen, "employee", settings()[0])
 
 
 def manager_page(wf, user) -> None:
@@ -205,7 +289,7 @@ def manager_page(wf, user) -> None:
     if all_rows:
         numbers = [r.number for r in all_rows]
         chosen = st.selectbox("Follow a request through the flow", numbers, key="mgr_select")
-        request_detail(wf, chosen, "manager")
+        request_detail(wf, chosen, "manager", settings()[0])
 
 
 def admin_page(wf, user, dry: bool, model: str, env_file: str) -> None:
@@ -220,12 +304,10 @@ def admin_page(wf, user, dry: bool, model: str, env_file: str) -> None:
                 col.markdown(f"{'🟢' if light.ok else '🔴'} **{light.name}**\n\n{present.markdown_safe(light.detail)}")
         rows = wf.backend.list_requests()
         facts = {r.number: wf.facts(r.number) for r in rows}
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Requests", len(rows))
-        c2.metric("Passed", sum(f.passed is True for f in facts.values()))
-        c3.metric("Blocked", sum(f.passed is False or f.approval == "rejected" for f in facts.values()))
-        c4.metric("Waiting", sum(f.approval in (None, "requested") for f in facts.values()))
-        st.dataframe([{"number": r.number, "request": r.short, "status": ST.summary(facts[r.number])} for r in rows], hide_index=True)
+        labels = [ST.live_status(f) for f in facts.values()]
+        for col, label in zip(st.columns(len(ST.LIVE_STATUSES)), ST.LIVE_STATUSES):
+            col.metric(label, labels.count(label))
+        st.dataframe([{"number": r.number, "request": r.short, "status": ST.live_status(facts[r.number]), "detail": ST.summary(facts[r.number])} for r in rows], hide_index=True)
         if rows:
             chosen = st.selectbox("Request", [r.number for r in rows], key="admin_select")
             a, b = st.columns(2)
@@ -233,7 +315,7 @@ def admin_page(wf, user, dry: bool, model: str, env_file: str) -> None:
                 flash_rerun(run_with_progress("continuing", wf, wf.advance, chosen))
             if b.button("Clean up (delete this demo ticket)", key="admin_cleanup"):
                 flash_rerun(wf.cleanup(chosen))
-            request_detail(wf, chosen, "admin")
+            request_detail(wf, chosen, "admin", dry)
     with results_tab:
         path = results.latest_csv()
         if path is None:

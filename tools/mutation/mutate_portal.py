@@ -10,11 +10,18 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 from _runmut import run  # noqa: E402
 
-T = ["tests/unit/test_portal_workflow.py", "tests/unit/test_portal_app.py", "tests/unit/test_live_demo.py"]
-FAST = ["tests/unit/test_portal_workflow.py", "tests/unit/test_live_demo.py"]
+T = ["tests/unit/test_portal_workflow.py", "tests/unit/test_portal_pipeline.py", "tests/unit/test_portal_app.py", "tests/unit/test_live_demo.py"]
+FAST = ["tests/unit/test_portal_workflow.py", "tests/unit/test_portal_pipeline.py", "tests/unit/test_live_demo.py"]
 
 STAGES = [
-    ("a GitHub stage can be the current one", [("        elif not current_set and name not in GITHUB_STAGES:", "        elif not current_set:")]),
+    ("a GitHub stage is current without source control", [("        elif not current_set and (name not in GITHUB_STAGES or f.scm):", "        elif not current_set:")]),
+    ("the merged stage is done before verification", [('        f.pr_state == "merged" and f.applied is True and f.verified is True,', '        f.pr_state == "merged",')]),
+    ("the closed stage is done without the ticket closed", [("        f.closed,\n", "        f.verified is True,\n")]),
+    ("a failed apply is not shown as blocked", [('"the merged change could not be applied" if f.applied is False else', '"" if f.applied is False else')]),
+    ("a failed verification is not shown as blocked", [('else "the created resources did not verify" if f.verified is False else ""', 'else ""')]),
+    ("a blocked request is not labelled blocked", [('    if f.proposal_failed or f.approval == "rejected" or f.passed is False or f.applied is False or f.verified is False or f.pr_state == "closed":\n        return "Blocked"', '    if False:\n        return "Blocked"')]),
+    ("a closed ticket is not labelled resolved", [('    if f.closed:\n        return "Resolved and closed"\n    if f.pr_state == "merged":\n        return "Verifying', '    if False:\n        return "Resolved and closed"\n    if f.pr_state == "merged":\n        return "Verifying')]),
+    ("a merged and applied change is labelled merged only", [('return "Verifying resources" if f.applied is True else "PR merged, applying"', 'return "PR merged, applying"')]),
     ("a rejection is not shown as blocked", [('        2: "the manager rejected it" if f.approval == "rejected" else "",', '        2: "",')]),
     ("a failed check is not shown as blocked", [('        5: "the check blocked the plan" if f.passed is False else "",', '        5: "",')]),
     ("the check stage is done as soon as a plan exists", [("        f.passed is True,\n", "        f.plan,\n")]),
@@ -32,10 +39,25 @@ STORE = [
 ]
 
 WORKFLOW = [
+    ("the ticket is not moved to approved", [("                self._move(number, IGState.APPROVED)\n", "                pass\n")]),
+    ("a blocked check does not block the ticket", [("            self._move(number, IGState.BLOCKED)\n            if changed:", "            if changed:")]),
+    ("a pull request is opened even when the check fails", [("        elif self.scm is not None:\n            self._open_pr(number)", "        if self.scm is not None:\n            self._open_pr(number)")]),
+    ("a second pull request is opened", [("        if rec is None or rec.pr_state or rec.tfvars is None:", "        if rec is None or rec.tfvars is None:")]),
+    ("the ticket is not moved to pr_open", [("        self._move(number, IGState.PR_OPEN)\n", "")]),
+    ("the apply runs without checking the approval again", [("                if not verdict.passed:\n                    self._update(number, passed=False, codes=tuple(verdict.codes), summary=verdict.summary, applied=False)", "                if False:\n                    self._update(number, passed=False, codes=tuple(verdict.codes), summary=verdict.summary, applied=False)")]),
+    ("an unmerged pull request is applied", [('            if pr.state == "open":\n                return [StepResult("merge", "waiting"', '            if False:\n                return [StepResult("merge", "waiting"')]),
+    ("a pull request closed without a merge is applied", [('            if pr.state == "closed":\n                self._update(number, pr_state="closed")', '            if False:\n                self._update(number, pr_state="closed")')]),
+    ("a failed apply does not stop the pipeline", [("                if not outcome.ok:\n                    self._update(number, applied=False)", "                if False:\n                    self._update(number, applied=False)")]),
+    ("a failed verification closes the ticket", [("                if not ok:\n                    self._move(number, IGState.BLOCKED)\n                    self._say(number, \"Verification failed", "                if False:\n                    self._move(number, IGState.BLOCKED)\n                    self._say(number, \"Verification failed")]),
+    ("the ticket is not moved to closed", [("                self._move(number, IGState.CLOSED)\n", "")]),
+    ("the agent writes no work note", [("        self.backend.note(number, text)\n\n    def _move", "        pass\n\n    def _move")]),
+    ("the agent's messages are not kept for the portal", [('            self.store.put(replace(rec, activity=rec.activity + (("IntentGuard agent", text),)))', "            pass")]),
+    ("a state move the graph forbids is forced", [("        if current != state and can_transition(current, state):", "        if current != state:")]),
+    ("a repeated blocked verdict is announced again", [("            if changed:\n                self._say", "            if True:\n                self._say")]),
     ("the automation runs without an approval", [('            if approval_state(evidence) != "approved":', "            if False:")]),
     ("an approval that cannot be recorded is recorded anyway", [('                if reasons != ["NO_BINDING"]:', "                if False:")]),
     ("the plan is rebuilt every time", [("            if rec.plan is None:\n                self.progress(\"the Terraform agent", "            if True:\n                self.progress(\"the Terraform agent")]),
-    ("the gate is not run (always PASS)", [("        verdict = self._gate(self.backend.evidence(number), rec.plan)", "        verdict = type('V', (), {'passed': True, 'codes': (), 'summary': 'PASS: approval and plan both match'})()")]),
+    ("the gate is not run (always PASS)", [("        verdict = self._gate(self.backend.evidence(number), rec.plan)  # fresh", "        verdict = type('V', (), {'passed': True, 'codes': (), 'summary': 'PASS: approval and plan both match'})()  # fresh")]),
     ("the verdict is written to the ticket every time", [("        if rec.noted_summary != rec.summary:", "        if True:")]),
     ("the verdict is never written to the ticket", [("        if rec.noted_summary != rec.summary:", "        if False:")]),
     ("a rejection continues the pipeline", [("        return [done] + (self.advance(number) if approve else [])", "        return [done] + self.advance(number)")]),
@@ -47,6 +69,22 @@ WORKFLOW = [
     ("the request always counts as recorded", [("bound=evidence.binding is not None,", "bound=True,")]),
     ("the plan is not saved before the check", [("                rec = replace(rec, tfvars=tf.tfvars, plan=self._plans.plan_for(tf.tfvars))\n                self.store.put(rec)", "                rec = replace(rec, tfvars=tf.tfvars, plan=self._plans.plan_for(tf.tfvars))")]),
     ("a model with no tfvars does not stop the pipeline", [("                if tf.tfvars is None:\n                    return results + [StepResult(\"plan\", \"error\"", "                if False:\n                    return results + [StepResult(\"plan\", \"error\"")]),
+]
+
+TRIAGE = [
+    ("an unknown catalog item is guessed", [('    if entry is None:\n        return Triage("unknown", "unknown", "unsupported", "", "", known=False)', '    if entry is None:\n        entry = CATALOG["Open Inbound Port"]')]),
+    ("broken fields are accepted", [('    except (KeyError, ValueError, TypeError):\n        return Triage(service, kind, request_type, "", "", known=False)', '    except (KeyError, ValueError, TypeError):\n        return Triage(service, kind, request_type, "", "")')]),
+]
+
+SCM = [
+    ("a second pull request is made for one ticket", [("        if ticket in self._prs:\n            return self._prs[ticket]  # idempotent: one pull request per ticket\n", "")]),
+    ("merging closes instead", [('replace(pr, state="merged", merged_by=by)', 'replace(pr, state="closed", merged_by=by)')]),
+    ("the description misses the disclaimer", [('"\\n\\nThis pull request was generated by the IntentGuard agent. Review the diff before merging."', '""')]),
+]
+
+APPLY = [
+    ("a failed apply reports success", [("            return ApplyResult(False, \"apply failed\")", "            return ApplyResult(True, \"apply failed\")")]),
+    ("a failed verification reports success", [('[Check("the security group exists", self.verify_ok), Check("the rule is present", self.verify_ok)', '[Check("the security group exists", True), Check("the rule is present", True)')]),
 ]
 
 AUTH = [
@@ -83,6 +121,9 @@ LIVE = [
 ]
 
 code = run("portal/stages.py", FAST, STAGES)
+code |= run("portal/triage.py", FAST, TRIAGE)
+code |= run("portal/scm.py", FAST, SCM)
+code |= run("portal/apply.py", FAST, APPLY)
 code |= run("portal/store.py", FAST, STORE)
 code |= run("portal/workflow.py", T, WORKFLOW)
 code |= run("portal/auth.py", T, AUTH)

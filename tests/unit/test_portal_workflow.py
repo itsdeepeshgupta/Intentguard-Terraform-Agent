@@ -44,7 +44,7 @@ def statuses(wf, number):
 
 def test_a_new_request_waits_at_the_intent_stage():
     out = ST.stages(ST.Facts())
-    assert [s.status for s in out] == ["done", "current", "pending", "pending", "pending", "pending", "pending", "pending"] and out[1].note == "the agent is proposing an intent"
+    assert [s.status for s in out] == ["done", "current"] + ["pending"] * 7 and out[1].note == "the agent is proposing an intent"
 
 
 @pytest.mark.parametrize(
@@ -61,12 +61,12 @@ def test_a_new_request_waits_at_the_intent_stage():
     ],
 )
 def test_the_stage_bar_follows_the_facts(facts, expected):
-    assert [s.status for s in ST.stages(facts)] == expected and [s.name for s in ST.stages(facts)] == list(ST.STAGES)
+    assert [s.status for s in ST.stages(facts)] == expected + ["pending"] and [s.name for s in ST.stages(facts)] == list(ST.STAGES)
 
 
 def test_the_github_stages_are_never_current_and_say_what_comes_next():
     out = ST.stages(ST.Facts(intent=True, approval="approved", bound=True, plan=True, passed=True))
-    assert all(s.status == "pending" and s.note == "GitHub comes next" for s in out[6:])
+    assert all(s.status == "pending" and s.note == "source control is not connected" for s in out[6:])
 
 
 def test_blocked_stage_notes_say_why():
@@ -78,7 +78,7 @@ def test_blocked_stage_notes_say_why():
     "facts,text",
     [(ST.Facts(), "Waiting for the agent"), (ST.Facts(intent=True), "Waiting for the manager"), (ST.Facts(intent=True, approval="approved"), "Approved, recording"),
      (ST.Facts(intent=True, approval="approved", bound=True), "Approved and recorded, making the plan"), (ST.Facts(plan=True), "Plan made, being checked"),
-     (ST.Facts(passed=True), "Checked: ready for the pull request (GitHub is next)"), (ST.Facts(passed=False), "Blocked by IntentGuard"), (ST.Facts(approval="rejected"), "Rejected by the manager"),
+     (ST.Facts(passed=True), "Checked: ready for the pull request"), (ST.Facts(passed=False), "Blocked by IntentGuard"), (ST.Facts(approval="rejected"), "Rejected by the manager"),
      (ST.Facts(proposal_failed=True), "The agent could not propose an intent")],
 )
 def test_the_one_line_summary(facts, text):
@@ -129,9 +129,9 @@ def test_the_manager_approval_runs_the_whole_automation_to_a_pass():
     results = wf.decide(number, True)
     assert [(r.step, r.status) for r in results] == [("approval", "done"), ("record", "done"), ("plan", "done"), ("check", "done")]
     assert results[-1].message == "PASS" and wf.record(number).passed is True and wf.record(number).summary == "PASS: approval and plan both match"
-    assert wf.backend.writes == ["order", "intent", "binding", "note"]
-    assert [s.status for s in ST.stages(wf.facts(number))] == ["done"] * 6 + ["pending", "pending"]
-    assert wf.backend._rec(number)["notes"] == ["IntentGuard plan gate: PASS: approval and plan both match"]
+    assert wf.backend.writes == ["order", "intent", "binding", "state", "note", "note"]
+    assert [s.status for s in ST.stages(wf.facts(number))] == ["done"] * 6 + ["pending"] * 3
+    assert wf.backend._rec(number)["notes"] == ["Approval recorded. The Terraform agent is preparing the change.", "IntentGuard plan gate: PASS: approval and plan both match"]
 
 
 def test_advance_is_idempotent_and_writes_nothing_twice():
@@ -181,7 +181,8 @@ def test_a_comment_after_approval_is_caught_by_the_next_check_and_written_once()
     assert result.status == "blocked" and result.data["codes"] == ["POST_APPROVAL_CHANGE"] and wf.record(number).passed is False
     assert statuses(wf, number)["Check"] == "blocked"
     notes = wf.backend._rec(number)["notes"]
-    assert notes == ["IntentGuard plan gate: PASS: approval and plan both match", "IntentGuard plan gate: BLOCKED: approval=POST_APPROVAL_CHANGE"]
+    assert notes == ["Approval recorded. The Terraform agent is preparing the change.", "IntentGuard plan gate: PASS: approval and plan both match",
+                     "IntentGuard plan gate: BLOCKED: approval=POST_APPROVAL_CHANGE", "IntentGuard blocked the change: POST_APPROVAL_CHANGE"]
     wf.recheck(number)
     assert wf.backend._rec(number)["notes"] == notes  # the same verdict is not written twice
 
@@ -326,7 +327,7 @@ def test_the_live_pipeline_runs_end_to_end_on_the_fake_instance(live):
     assert [(r.step, r.status) for r in out] == [("approval", "done"), ("record", "done"), ("plan", "done"), ("check", "done")], [r.message for r in out]
     assert wf.facts(number).passed is True and wf.backend.pending_approvals() == []
     notes = [r["value"] for r in fake.tables["sys_journal_field"] if r["element"] == "work_notes"]
-    assert notes == ["IntentGuard plan gate: PASS: approval and plan both match"]
+    assert notes == ["Approval recorded. The Terraform agent is preparing the change.", "IntentGuard plan gate: PASS: approval and plan both match"]
 
 
 def test_the_live_manager_can_reject_and_the_employee_comment_is_caught(live):

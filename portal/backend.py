@@ -6,7 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from demo.service import LiveBackend, MockBackend
-from intentguard.ticket_source import ApprovalState
+from intentguard.ticket_source import ApprovalState, IGState
+from intentguard.ticket_source.states import can_transition
 from servicenow.live import MARKER
 
 
@@ -37,6 +38,17 @@ class PortalLive(LiveBackend):
                     out.append(RequestRow(r["number"], r["sys_id"], str(r["short_description"])))
         return sorted(out, key=lambda r: r.number, reverse=True)
 
+    def ig_state(self, number: str) -> IGState | None:
+        return self._live.vetted_ticket(number)[1].ig_state
+
+    def set_state(self, number: str, state: IGState) -> None:
+        """Move the ticket along the allowed state graph as the agent account (u_ig_state and the RITM state). A move that the
+        graph does not allow is refused by the adapter; a move to the state the ticket is already in does nothing."""
+        ref, ticket = self._live.vetted_ticket(number)
+        if ticket.ig_state == state:
+            return
+        self._live.tickets.set_state(ref, state)
+
     def decide(self, number: str, approve: bool) -> None:
         self._live.vetted_ticket(number)
         (self._live.approve(number, False) if approve else self._live.reject(number))
@@ -50,6 +62,23 @@ class PortalMock(MockBackend):
 
     def pending_approvals(self) -> list[RequestRow]:
         return [row for row in self.list_requests() if self._tickets[row.number]["approval"] == "requested"]
+
+    def write_intent(self, number: str, intent) -> None:
+        super().write_intent(number, intent)
+        self._tickets[number]["ig_state"] = IGState.PROPOSED
+
+    def ig_state(self, number: str) -> IGState | None:
+        return self._rec(number).get("ig_state")
+
+    def set_state(self, number: str, state: IGState) -> None:
+        r = self._rec(number)
+        current = r.get("ig_state")
+        if current == state:
+            return
+        if not can_transition(current, state):
+            raise ValueError("transition not allowed")
+        r["ig_state"] = state
+        self.writes.append("state")
 
     def decide(self, number: str, approve: bool) -> None:
         self.human_decides(number, approve)

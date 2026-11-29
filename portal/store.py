@@ -27,6 +27,13 @@ class Record:
     codes: tuple[str, ...] = ()
     summary: str = ""
     noted_summary: str = ""  # the verdict summary last written to the ticket as a work note
+    pr: dict | None = None  # number, url, title, body, branch, diff of the pull request
+    pr_state: str = ""  # "", open, merged or closed
+    applied: bool | None = None
+    verified: bool | None = None
+    checks: tuple[tuple[str, bool], ...] = ()  # what the verification looked at
+    closed: bool = False
+    activity: tuple[tuple[str, str], ...] = ()  # (actor, text): the agent's messages, also written to the ticket as work notes
 
 
 class PortalStore:
@@ -39,6 +46,9 @@ class PortalStore:
             "CREATE TABLE IF NOT EXISTS pipeline (number TEXT PRIMARY KEY, sys_id TEXT NOT NULL, matches_form INTEGER, proposal_failed INTEGER NOT NULL DEFAULT 0,"
             " tfvars TEXT, plan TEXT, passed INTEGER, codes TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', noted_summary TEXT NOT NULL DEFAULT '')"
         )
+        columns = {row[1] for row in self._conn.execute("PRAGMA table_info(pipeline)")}
+        if "extra" not in columns:  # an older database: add the column for the pull request part
+            self._conn.execute("ALTER TABLE pipeline ADD COLUMN extra TEXT")
 
     def close(self) -> None:
         self._conn.close()
@@ -51,20 +61,25 @@ class PortalStore:
 
     def get(self, number: str) -> Record | None:
         row = self._conn.execute(
-            "SELECT number, sys_id, matches_form, proposal_failed, tfvars, plan, passed, codes, summary, noted_summary FROM pipeline WHERE number = ?", (number,)
+            "SELECT number, sys_id, matches_form, proposal_failed, tfvars, plan, passed, codes, summary, noted_summary, extra FROM pipeline WHERE number = ?", (number,)
         ).fetchone()
         if row is None:
             return None
-        n, sys_id, matches, failed, tfvars, plan, passed, codes, summary, noted = row
+        n, sys_id, matches, failed, tfvars, plan, passed, codes, summary, noted, extra = row
+        x = json.loads(extra) if extra else {}
         return Record(n, sys_id, None if matches is None else bool(matches), bool(failed), json.loads(tfvars) if tfvars else None, json.loads(plan) if plan else None,
-                      None if passed is None else bool(passed), tuple(c for c in codes.split(" ") if c), summary, noted)  # fmt: skip
+                      None if passed is None else bool(passed), tuple(c for c in codes.split(" ") if c), summary, noted,
+                      x.get("pr"), x.get("pr_state", ""), x.get("applied"), x.get("verified"), tuple((str(a), bool(b)) for a, b in x.get("checks", [])),
+                      bool(x.get("closed", False)), tuple((str(a), str(b)) for a, b in x.get("activity", [])))  # fmt: skip
 
     def put(self, record: Record) -> None:
         self._conn.execute(
-            "INSERT OR REPLACE INTO pipeline (number, sys_id, matches_form, proposal_failed, tfvars, plan, passed, codes, summary, noted_summary) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO pipeline (number, sys_id, matches_form, proposal_failed, tfvars, plan, passed, codes, summary, noted_summary, extra) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (record.number, record.sys_id, None if record.matches_form is None else int(record.matches_form), int(record.proposal_failed),
              json.dumps(record.tfvars) if record.tfvars is not None else None, json.dumps(record.plan) if record.plan is not None else None,
-             None if record.passed is None else int(record.passed), " ".join(record.codes), record.summary, record.noted_summary),
+             None if record.passed is None else int(record.passed), " ".join(record.codes), record.summary, record.noted_summary,
+             json.dumps({"pr": record.pr, "pr_state": record.pr_state, "applied": record.applied, "verified": record.verified, "checks": [list(c) for c in record.checks],
+                         "closed": record.closed, "activity": [list(a) for a in record.activity]})),
         )  # fmt: skip
 
     def delete(self, number: str) -> None:
