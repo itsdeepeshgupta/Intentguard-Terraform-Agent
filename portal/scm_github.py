@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import re
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,32 +31,69 @@ class ScmError(ConfigError):
     """A GitHub call failed or was refused. Fixed text and a status code only: never a token, a header or a response body."""
 
 
+def normalise_repo(value: str, variable: str) -> str:
+    """owner/name from "owner/name", "https://github.com/owner/name", the same with a trailing ".git" or "/", or "git@github.com:owner/name.git".
+    Refused: any other host or scheme, a user:token@ part, a port, a query or fragment, an extra path segment, a dots-only owner or name. The message
+    names the VARIABLE only: the value is never echoed (it could hold a token)."""
+
+    def refuse() -> None:
+        raise ScmError(f"{variable} must be owner/name or https://github.com/owner/name (a trailing .git or / is fine; git@github.com:owner/name.git too)")
+
+    text = (value or "").strip()
+    if not text:
+        refuse()
+    if text.startswith("git@"):
+        match = re.fullmatch(r"git@github\.com:(.+)", text)
+        if match is None:
+            refuse()
+        path = match.group(1)
+    elif "://" in text:
+        try:
+            parts = urlsplit(text)
+        except ValueError:
+            refuse()
+        if parts.scheme.lower() != "https" or parts.netloc.lower() != "github.com" or "?" in text or "#" in text or not parts.path.startswith("/"):
+            refuse()
+        path = parts.path[1:]
+    else:
+        path = text
+    if path.endswith("/"):
+        path = path[:-1]
+    if path.endswith(".git"):
+        path = path[:-4]
+    if not _REPO.fullmatch(path):
+        refuse()
+    return path
+
+
 @dataclass(frozen=True)
 class GithubSettings:
-    repo: str  # the DEMO INFRA repository: the only one the portal writes to
+    repo: str  # GITHUB_REPO: the DEMO INFRA repository, the only one the portal writes to
     token: str = field(repr=False)
-    source_repo: str = ""  # the WORKING repository: never written to by the portal; optional
+    source_repo: str = ""  # GITHUB_REPO2 (alias GITHUB_SOURCE_REPO): the WORKING repository, never written to by the portal; optional
 
     def __str__(self) -> str:
         return f"GithubSettings(repo={self.repo!r})"
 
 
 def load_github_settings(env_file: str | Path | None = ".env") -> GithubSettings:
-    """GITHUB_REPO (demo infra repo), GITHUB_SOURCE_REPO (working repo, optional) and one GITHUB_TOKEN used for both. Every message is fixed text:
+    """GITHUB_REPO (demo infra repo), GITHUB_REPO2 (working repo, optional; alias GITHUB_SOURCE_REPO) and one GITHUB_TOKEN used for both. Every message is fixed text:
     no value, repository name or token is ever echoed."""
     v = _Values(env_file, prefixes=("GITHUB_",))
-    repo, source, token = v.get("GITHUB_REPO"), v.get("GITHUB_SOURCE_REPO"), v.get("GITHUB_TOKEN")
+    raw_repo, raw_second, raw_alias, token = v.get("GITHUB_REPO"), v.get("GITHUB_REPO2"), v.get("GITHUB_SOURCE_REPO"), v.get("GITHUB_TOKEN")
     if not token:
         raise ScmError("GITHUB_TOKEN is not set (see .env.example)")
-    if not repo:
+    if not raw_repo:
         raise ScmError("GITHUB_REPO is not set (see .env.example)")
-    if not _REPO.fullmatch(repo):
-        raise ScmError("GITHUB_REPO must look like owner/name")
-    if source and not _REPO.fullmatch(source):
-        raise ScmError("GITHUB_SOURCE_REPO must look like owner/name")
-    if source and source.lower() == repo.lower():
-        raise ScmError("GITHUB_SOURCE_REPO and GITHUB_REPO name the same repository: the working repository must never be the one the portal writes to")
-    return GithubSettings(repo=repo, token=token, source_repo=source)
+    repo = normalise_repo(raw_repo, "GITHUB_REPO")
+    second = normalise_repo(raw_second, "GITHUB_REPO2") if raw_second else ""
+    alias = normalise_repo(raw_alias, "GITHUB_SOURCE_REPO") if raw_alias else ""
+    if second and alias and second.lower() != alias.lower():
+        raise ScmError("GITHUB_REPO2 and GITHUB_SOURCE_REPO (an alias of GITHUB_REPO2) are both set and differ: set only GITHUB_REPO2")
+    second = second or alias
+    if second and second.lower() == repo.lower():
+        raise ScmError("GITHUB_REPO2 (alias GITHUB_SOURCE_REPO) and GITHUB_REPO name the same repository: the working repository must never be the one the portal writes to")
+    return GithubSettings(repo=repo, token=token, source_repo=second)
 
 
 class GithubScm:
@@ -75,7 +113,7 @@ class GithubScm:
     def _call(self, method: str, path: str, *, ok: tuple[int, ...] = (200, 201), params: dict | None = None, json: dict | None = None) -> httpx.Response:
         source = self._s.source_repo
         if source and (path.lower() == f"/repos/{source}".lower() or path.lower().startswith(f"/repos/{source}/".lower())):
-            raise ScmError("refused: the working repository (GITHUB_SOURCE_REPO) is never addressed by the portal")
+            raise ScmError("refused: the working repository (GITHUB_REPO2) is never addressed by the portal")
         if method not in ("GET", "POST", "PUT") or not (path == self._base or path.startswith(self._base + "/")):
             raise ScmError("refused: only this repository may be addressed, and only to read, create a branch, write the request file or open a pull request")
         if re.search(r"/pulls/[0-9]+/(merge|reviews|requested_reviewers)", path):

@@ -11,6 +11,7 @@ from portal import apply_aws as A
 from portal.scm_github import GithubScm, GithubSettings, ScmError, load_github_settings
 from tests.creds import make_token
 from tests.unit.test_apply_aws import aws_env
+from tests.unit.fake_github_api import FakeRepoApi
 from tests.unit.test_apply_aws_ec2 import BASELINE, Fake, S, VPC, write_baseline
 from tests.unit.test_apply_aws_ec2 import plan as ec2_plan
 from tests.unit.test_e2e_live_pipeline import fake_ollama, preflight_wf
@@ -119,7 +120,7 @@ def test_the_one_token_is_only_ever_in_the_authorization_header():
 def run_preflight(tmp_path, **env):
     wf, fake = preflight_wf(tmp_path)
     lines = []
-    code = E.main(["--env-file", aws_env(tmp_path, **env), "preflight"], build=lambda f: wf, out=lines.append, http=fake_ollama(["qwen2.5:3b"]), runner=fake)
+    code = E.main(["--env-file", aws_env(tmp_path, **env), "preflight"], build=lambda f: wf, out=lines.append, http=fake_ollama(["qwen2.5:3b"]), runner=fake, github_http=FakeRepoApi().client())
     return code, lines
 
 
@@ -128,21 +129,21 @@ def status_of(lines, needle):
 
 
 def test_preflight_reports_the_two_repositories_and_never_prints_a_name_or_the_token(tmp_path):
-    code, lines = run_preflight(tmp_path, GITHUB_SOURCE_REPO=WORKING, GITHUB_TOKEN=TOKEN)
+    code, lines = run_preflight(tmp_path, GITHUB_REPO2=WORKING, GITHUB_TOKEN=TOKEN)
     text = "\n".join(lines)
-    assert status_of(lines, "GITHUB_REPO and GITHUB_TOKEN are set") == "OK" and status_of(lines, "GITHUB_SOURCE_REPO is set and differs") == "OK"
-    assert TOKEN not in text and WORKING not in text and "infra-demo" not in text.replace("holds environments", "") and "demo-owner" not in text
+    assert status_of(lines, "GITHUB_REPO and GITHUB_TOKEN are set") == "OK" and status_of(lines, "GITHUB_REPO2 is set and differs") == "OK"
+    assert TOKEN not in text and "Bearer" not in text and "authorization" not in text.lower()  # repository names are printed (they are not secrets); the token and headers never
 
 
 def test_preflight_warns_when_the_source_repository_is_missing_and_it_is_not_a_failure(tmp_path):
     code, lines = run_preflight(tmp_path)
-    assert status_of(lines, "GITHUB_SOURCE_REPO is not set") == "WARN" and status_of(lines, "GITHUB_REPO and GITHUB_TOKEN are set") == "OK"
+    assert status_of(lines, "GITHUB_REPO2 is not set") == "WARN" and status_of(lines, "GITHUB_REPO and GITHUB_TOKEN are set") == "OK"
     assert not any(line.startswith("FAIL") and "GITHUB" in line for line in lines)
 
 
 def test_preflight_fails_when_both_settings_name_the_same_repository(tmp_path):
-    code, lines = run_preflight(tmp_path, GITHUB_SOURCE_REPO=DEMO.upper())
-    assert code == 1 and status_of(lines, "name different repositories") == "FAIL" and "demo-owner" not in "\n".join(lines).lower()
+    code, lines = run_preflight(tmp_path, GITHUB_REPO2=DEMO.upper())
+    assert code == 1 and status_of(lines, "name different repositories") == "FAIL" and "GITHUB_REPO2" in "\n".join(lines)
 
 
 @pytest.mark.parametrize("missing", ["GITHUB_TOKEN", "GITHUB_REPO"])
@@ -163,11 +164,9 @@ def test_preflight_says_nothing_about_the_apply_switch_when_it_is_false(tmp_path
 
 
 def test_the_apply_warning_alone_does_not_fail_the_preflight(tmp_path):
-    gh = FakeGitHub()
-    gh.files[("main", "environments/sandbox/main.tf")] = b"x"
-    wf, fake = preflight_wf(tmp_path, github=gh)
+    wf, fake = preflight_wf(tmp_path)
     lines = []
-    code = E.main(["--env-file", aws_env(tmp_path, ALLOW_AWS_APPLY="true"), "preflight"], build=lambda f: wf, out=lines.append, http=fake_ollama(["qwen2.5:3b"]), runner=fake)
+    code = E.main(["--env-file", aws_env(tmp_path, ALLOW_AWS_APPLY="true"), "preflight"], build=lambda f: wf, out=lines.append, http=fake_ollama(["qwen2.5:3b"]), runner=fake, github_http=FakeRepoApi().client())
     assert code == 0 and any(line.startswith("WARN  ALLOW_AWS_APPLY") for line in lines)
 
 

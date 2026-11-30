@@ -13,11 +13,13 @@ from tests.creds import make_token
 from tests.unit.fake_aws import KEY, SECRET, TOKEN, ACCOUNT
 from tests.unit.test_apply_aws import aws_env
 from tests.unit.test_ec2_flow import GROUP, INSTANCE, SG_NAME, VPC, StackFake, form, make_flow
+from tests.unit.fake_github_api import FakeRepoApi
 from tests.unit.test_scm_github import REPO, FakeGitHub
 from tools import e2e_live_pipeline as E
 
 
 def run(argv, wf, tmp_path, **kw):
+    kw.setdefault("github_http", FakeRepoApi().client())  # preflight and github-check read GitHub: never the real one in a test
     lines = []
     code = E.main(["--env-file", aws_env(tmp_path), *argv], build=lambda env_file: wf, out=lines.append, **kw)
     return code, lines
@@ -46,29 +48,25 @@ def fake_ollama(models):
 def preflight_wf(tmp_path, *, github=None, ready=True):
     wf, fake, stack = make_flow(tmp_path)
     wf.backend = SimpleNamespace(_live=SimpleNamespace(item=lambda: {"sys_id": "x"}))
-    if github is not None:
-        wf.scm = GithubScm(GithubSettings(REPO, make_token()), VPC, client=github.client(), writer=Ec2RuleWriter("example-app"))
     return wf, fake
 
 
 def test_preflight_passes_when_every_layer_answers_and_prints_no_value(tmp_path):
-    gh = FakeGitHub()
-    gh.files[("main", "environments/sandbox/main.tf")] = b"x"
-    wf, fake = preflight_wf(tmp_path, github=gh)
-    code, lines = run(["preflight"], wf, tmp_path, http=fake_ollama(["qwen2.5:3b"]), runner=fake)
+    api = FakeRepoApi()
+    wf, fake = preflight_wf(tmp_path)
+    code, lines = run(["preflight"], wf, tmp_path, http=fake_ollama(["qwen2.5:3b"]), runner=fake, github_http=api.client())
     text = "\n".join(lines)
     assert code == 0 and "FAIL" not in text and "TARGET=aws" in text and "the baseline exists in the work folder" in text
-    assert "GitHub is reachable with the token: default branch main" in text and "environments/sandbox" in text
+    assert "default branch: main" in text and "demo repo holds environments/sandbox" in text
     no_secret(lines)
-    assert [m for m, _, _ in gh.requests] == ["GET", "GET"]  # read-only
+    assert api.methods == {"GET"}  # read-only
 
 
 def test_preflight_fails_and_says_what_to_fix_when_the_model_or_the_repository_content_is_missing(tmp_path):
-    gh = FakeGitHub()
-    wf, fake = preflight_wf(tmp_path, github=gh)
-    code, lines = run(["preflight"], wf, tmp_path, http=fake_ollama(["other:1b"]), runner=fake)
+    wf, fake = preflight_wf(tmp_path)
+    code, lines = run(["preflight"], wf, tmp_path, http=fake_ollama(["other:1b"]), runner=fake, github_http=FakeRepoApi(files=set()).client())
     text = "\n".join(lines)
-    assert code == 1 and "ollama pull qwen2.5:3b" in text and "push infra-demo/ as the repository root first" in text
+    assert code == 1 and "ollama pull qwen2.5:3b" in text and "push the output of tools/prepare_demo_repo.py as the root of this repository" in text
     no_secret(lines)
 
 
@@ -114,15 +112,12 @@ def test_when_the_workflow_cannot_be_built_the_layers_that_do_not_need_it_are_st
     def broken(env_file):
         raise ConfigError("the VPC is not on ALLOWED_VPC_IDS: refusing")
 
-    gh = FakeGitHub()
-    gh.files[("main", "environments/sandbox/main.tf")] = b"x"
     monkeypatch.setattr(E, "_independent_backend", lambda env_file: SimpleNamespace(_live=SimpleNamespace(item=lambda: {})))
-    monkeypatch.setattr(E, "_independent_scm", lambda env_file: GithubScm(GithubSettings(REPO, make_token()), VPC, client=gh.client()))
     lines = []
-    code = E.main(["--env-file", aws_env(tmp_path), "preflight"], build=broken, out=lines.append, http=fake_ollama(["qwen2.5:3b"]), runner=StackFake({}))
+    code = E.main(["--env-file", aws_env(tmp_path), "preflight"], build=broken, out=lines.append, http=fake_ollama(["qwen2.5:3b"]), runner=StackFake({}), github_http=FakeRepoApi().client())
     text = "\n".join(lines)
     assert code == 1 and "FAIL  the portal workflow builds" in text and "OK    ServiceNow is reachable" in text and "OK    the model qwen2.5:3b is installed" in text
-    assert "OK    GitHub is reachable" in text and "OK    the AWS caller identity" in text
+    assert "OK    GITHUB_REPO demo-owner/infra-demo is reachable" in text and "OK    the AWS caller identity" in text
 
 
 def test_status_reads_and_writes_nothing(tmp_path):
@@ -226,21 +221,19 @@ def line_status(lines, needle):
 
 
 def test_a_missing_model_alone_fails_the_preflight(tmp_path):
-    gh = FakeGitHub()
-    gh.files[("main", "environments/sandbox/main.tf")] = b"x"
-    wf, fake = preflight_wf(tmp_path, github=gh)
+    wf, fake = preflight_wf(tmp_path)
     code, lines = run(["preflight"], wf, tmp_path, http=fake_ollama(["other:1b"]), runner=fake)
     assert code == 1 and line_status(lines, "is installed") == "FAIL" and line_status(lines, "holds environments/sandbox") == "OK"
 
 
 def test_a_repository_without_the_stack_alone_fails_the_preflight(tmp_path):
-    wf, fake = preflight_wf(tmp_path, github=FakeGitHub())
-    code, lines = run(["preflight"], wf, tmp_path, http=fake_ollama(["qwen2.5:3b"]), runner=fake)
+    wf, fake = preflight_wf(tmp_path)
+    code, lines = run(["preflight"], wf, tmp_path, http=fake_ollama(["qwen2.5:3b"]), runner=fake, github_http=FakeRepoApi(files=set()).client())
     assert code == 1 and line_status(lines, "holds environments/sandbox") == "FAIL" and line_status(lines, "is installed") == "OK"
 
 
 def test_a_target_other_than_aws_alone_fails_the_preflight(tmp_path):
     wf, fake = preflight_wf(tmp_path)
     lines = []
-    code = E.main(["--env-file", aws_env(tmp_path, TARGET="localstack"), "preflight"], build=lambda env_file: wf, out=lines.append, http=fake_ollama(["qwen2.5:3b"]), runner=fake)
+    code = E.main(["--env-file", aws_env(tmp_path, TARGET="localstack"), "preflight"], build=lambda env_file: wf, out=lines.append, http=fake_ollama(["qwen2.5:3b"]), runner=fake, github_http=FakeRepoApi().client())
     assert code == 1 and line_status(lines, "TARGET is aws") == "FAIL"

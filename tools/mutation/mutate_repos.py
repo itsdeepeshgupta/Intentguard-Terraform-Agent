@@ -34,28 +34,17 @@ HIST = [
 ]
 
 SCM = [
-    ("the same repository for both is compared case-sensitively", [("source.lower() == repo.lower()", "source == repo")]),
-    ("the same repository for both is accepted", [("    if source and source.lower() == repo.lower():", "    if False:")]),
-    ("a malformed source repository is accepted", [("    if source and not _REPO.fullmatch(source):", "    if False:")]),
-    ("a malformed demo repository is accepted", [("    if not _REPO.fullmatch(repo):", "    if False:")]),
-    ("a missing demo repository is not named", [('    if not repo:\n        raise ScmError("GITHUB_REPO is not set (see .env.example)")', "    if False:\n        raise ScmError(\"GITHUB_REPO is not set (see .env.example)\")")]),
     ("an owner of dots is accepted", [(r"(?!\.+/)", "")]),
     ("a name of dots is accepted", [(r"(?!\.+$)", "")]),
-    ("the source repository is not kept", [("return GithubSettings(repo=repo, token=token, source_repo=source)", 'return GithubSettings(repo=repo, token=token, source_repo="")')]),
     ("the working repository may be addressed", [("        if source and (path.lower() == f\"/repos/{source}\".lower() or path.lower().startswith(f\"/repos/{source}/\".lower())):", "        if False:")]),
     ("the working repository check is case-sensitive", [("path.lower() == f\"/repos/{source}\".lower() or path.lower().startswith(f\"/repos/{source}/\".lower())", "path == f\"/repos/{source}\" or path.startswith(f\"/repos/{source}/\")")]),
-    ("the working repository message echoes it", [('"refused: the working repository (GITHUB_SOURCE_REPO) is never addressed by the portal"', 'f"refused: {source} is never addressed by the portal"')]),
 ]
 
 PRE = [
     ("no warning when the apply switch is true", [("    if target.allow_apply:", "    if False:")]),
     ("the apply warning is another sentence", [("set it to false in .env except for the baseline apply and sync", "be careful")]),
     ("the apply warning is a failure line", [('_line(out, "WARN", "ALLOW_AWS_APPLY is true', '_line(out, "FAIL", "ALLOW_AWS_APPLY is true')]),
-    ("a missing repository setting does not fail the preflight", [("    ok &= _github_config(env_file, out)", "    _github_config(env_file, out)")]),
     ("the same-repository failure is reported as a missing setting", [('same = "same repository" in str(problem)', "same = False")]),
-    ("a missing source repository is an OK line", [('_line(out, "WARN", "GITHUB_SOURCE_REPO is not set"', '_line(out, "OK", "GITHUB_SOURCE_REPO is not set"')]),
-    ("the demo repository name is printed", [('"(the demo infra repository: the only one the portal writes to)")', 'f"({settings.repo})")')]),
-    ("the working repository name is printed", [('"(the working repository: never written to by the portal)")', 'f"({settings.source_repo})")')]),
 ]
 
 BASE = [

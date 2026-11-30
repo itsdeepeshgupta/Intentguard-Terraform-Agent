@@ -29,8 +29,10 @@ The request file is `environments/sandbox/requests/<TICKET>.tfvars.json`: one ru
 ## Before you start (once)
 
 1. `.env` (never printed by any command here): `TARGET=aws`, `AWS_REGION`, the AWS credentials or `AWS_PROFILE`,
-   `ALLOWED_AWS_ACCOUNT_IDS`, `ALLOWED_VPC_IDS` (the sandbox VPC), `GITHUB_REPO=owner/name` (the **demo infra repository**, repo2: the only repository the portal writes to), optionally `GITHUB_SOURCE_REPO=owner/name` (the
-   **working repository**, repo1: never written to by the portal; the loader refuses it if it equals `GITHUB_REPO`, ignoring case), **one** `GITHUB_TOKEN` for both,
+   `ALLOWED_AWS_ACCOUNT_IDS`, `ALLOWED_VPC_IDS` (the sandbox VPC), `GITHUB_REPO` (the **demo infra repository**: the only repository the portal writes to), optionally `GITHUB_REPO2` (the **working repository**: never written to
+   by the portal; `GITHUB_SOURCE_REPO` is accepted as an alias; the loader refuses it if it names the same repository as `GITHUB_REPO`, in any letter case or URL form),
+   **one** `GITHUB_TOKEN` for both. Each repository may be written as `owner/name`, `https://github.com/owner/name`, the same with a trailing `.git` or `/`, or `git@github.com:owner/name.git`: it is normalised to `owner/name`. Any other host, a `user:token@` part, a query,
+   a fragment, an extra path segment or a dots-only owner or name is refused, and the message names the variable only. One token, two repositories: the portal writes to `GITHUB_REPO` only,
    `IG_EC2_BASELINE_FILE` (step 3 below) and the ServiceNow settings. You edit `.env` by hand; Claude Code only edits `.env.example`.
    Keep `ALLOW_AWS_APPLY=false` until step 3 and set it to `true` only for steps 3 and 9.
    The GitHub token is fine-grained and limited to the one demo repository: Contents, Pull requests **and Commit statuses**, read and
@@ -61,15 +63,38 @@ The request file is `environments/sandbox/requests/<TICKET>.tfvars.json`: one ru
      list against your real policy: the first `ec2-baseline` plan will fail with an access error if something is missing, and a broader policy than this is yours to narrow.
    - **The account is a sandbox**: nothing else you care about runs in that VPC.
 
+## GitHub check (read-only: GET only)
+
+```
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py github-check
+```
+
+For `GITHUB_REPO` and, if set, `GITHUB_REPO2`, with the one token and GET calls only (a test asserts that no POST, PUT, PATCH or DELETE can be sent):
+
+| Line | Meaning |
+|---|---|
+| `GITHUB_REPO owner/name is reachable` | `OK` or `FAIL` (the HTTP code is printed, never the body) |
+| `owner/name is private` / `is PUBLIC` | `WARN` when public: make it private before the portal writes to the demo repository |
+| `owner/name default branch: main` | from the repository answer |
+| `owner/name push: yes` | **demo repository: must be yes** (`FAIL` if no; `WARN unknown` if GitHub sends no `permissions` field) |
+| `demo repo holds environments/sandbox` | GET of `environments/sandbox/main.tf` on the default branch. `FAIL` with a fixed hint if the repository holds the working project (`intentguard/` at its root) |
+| `GITHUB_REPO2 ... is reachable` | the working repository gets **one** GET of its repository answer and nothing else |
+| `INFO  owner/name push: yes: this token could write to the working repo; the portal refuses to` | information, never an error |
+| `INFO ... is not reachable with this token` | fine and the safest setup: the portal never needs the working repository |
+
+Token scope per repository: the demo repository needs Contents, Pull requests and Commit statuses read and write, and Metadata read. The working repository needs
+nothing: prefer a token that cannot reach it. If it can, the portal still refuses to address it (its paths are refused before anything is sent).
+**Not yet run live** until you run it; the output on 2026-11-30 is in the report that came with this change.
+
 ## 0. Preflight (read-only)
 
 ```
 PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py preflight
 ```
 
-Expect `OK` on every line except `WARN the baseline exists in the work folder` (not yet) and, if you have not set the optional working repository, `WARN GITHUB_SOURCE_REPO is not set`.
+Expect `OK` on every line except `WARN the baseline exists in the work folder` (not yet) and, if you have not set the optional working repository, `WARN GITHUB_REPO2 is not set`.
 It prints `WARN ALLOW_AWS_APPLY is true: set it to false in .env except for the baseline apply and sync` whenever the switch is true (the preflight never applies anything).
-It prints `FAIL ... GITHUB_REPO and GITHUB_SOURCE_REPO name different repositories` if both settings name the same repository. It never prints a repository name or the token. Then `PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py next` tells you what to do next. Any `FAIL` says what to fix. Screenshot: the output.
+The GitHub lines are those of `github-check` (below). They print repository names as `owner/name`, never the token or a header. Then `PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py next` tells you what to do next. Any `FAIL` says what to fix. Screenshot: the output.
 If the workflow cannot be built (for example the VPC is not on `ALLOWED_VPC_IDS`) the other layers are still looked at.
 
 ## 1. Nothing from an earlier run is left (read-only)

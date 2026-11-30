@@ -39,7 +39,8 @@ def _line(out: Callable[[str], None], status: str, name: str, note: str = "") ->
     return status != "FAIL"
 
 
-def preflight(env_file: str, build: Callable[[str], object], out: Callable[[str], None], *, http: httpx.Client | None = None, runner: Callable | None = None, independent: bool = True) -> int:
+def preflight(env_file: str, build: Callable[[str], object], out: Callable[[str], None], *, http: httpx.Client | None = None, runner: Callable | None = None, independent: bool = True,
+              github_http: httpx.Client | None = None) -> int:  # fmt: skip
     """Everything here only reads. A failing line says what to fix, never a value. When the workflow cannot be built (for example the
     baseline file still names the placeholder VPC) the layers that do not need it are still looked at (independent=True)."""
     ok = True
@@ -77,8 +78,7 @@ def preflight(env_file: str, build: Callable[[str], object], out: Callable[[str]
     except Exception as problem:  # noqa: BLE001
         ok &= _line(out, "FAIL", "ServiceNow is reachable and the catalog item exists", type(problem).__name__)
     ok &= _ollama(out, http)
-    ok &= _github_config(env_file, out)
-    ok &= _github(wf.scm if wf is not None else _independent_scm(env_file), out)
+    ok &= github_check(env_file, out, client=github_http)
     if target.target == AWS:
         try:
             account = tr.caller_identity(target, **({"runner": runner} if runner else {}))
@@ -106,46 +106,95 @@ def _independent_backend(env_file: str):
     return PortalLive(env_file)
 
 
-def _independent_scm(env_file: str):
-    from portal.scm_github import GithubScm, load_github_settings
+class _GetOnly:
+    """The only way github-check talks to GitHub: GET, and only under /repos/<GITHUB_REPO> or exactly /repos/<GITHUB_REPO2>. The token goes in the
+    Authorization header and nowhere else; nothing here prints a header or a response body."""
 
+    def __init__(self, settings, client: httpx.Client | None = None) -> None:
+        from portal.scm_github import API
+
+        self._s = settings
+        self._http = client or httpx.Client(base_url=API, timeout=20.0)
+
+    def get(self, path: str, params: dict | None = None):
+        s = self._s
+        allowed = path == f"/repos/{s.repo}" or path.startswith(f"/repos/{s.repo}/") or (bool(s.source_repo) and path == f"/repos/{s.source_repo}")
+        if not allowed:
+            raise ValueError("refused: github-check reads only the two configured repositories")
+        try:
+            return self._http.request("GET", path, params=params, headers={"Authorization": f"Bearer {s.token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+        except httpx.HTTPError:
+            return None
+
+
+def _check_repo(http: _GetOnly, out: Callable[[str], None], repo: str, label: str, *, demo: bool) -> bool:
+    role = "demo infra repository" if demo else "working repository"
+    answer = http.get(f"/repos/{repo}")
+    if answer is None:
+        return _line(out, "FAIL" if demo else "INFO", f"{label} {repo} is reachable", "GitHub did not answer")
+    if answer.status_code != 200:
+        note = f"HTTP {answer.status_code}: the name is wrong or this token has no access to it"
+        if demo:
+            return _line(out, "FAIL", f"{label} {repo} is reachable", note)
+        return _line(out, "INFO", f"{label} {repo} is not reachable with this token", note + ". That is fine: the portal never needs the working repository")
     try:
-        return GithubScm(load_github_settings(env_file), "vpc-00000000")  # only used for read-only GET calls
-    except ConfigError:
-        return None
+        data = answer.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return _line(out, "FAIL" if demo else "INFO", f"{label} {repo} is reachable", "the answer could not be read")
+    ok = _line(out, "OK", f"{label} {repo} is reachable", role)
+    private = data.get("private")
+    if private is True:
+        _line(out, "OK", f"{repo} is private")
+    elif private is False:
+        _line(out, "WARN", f"{repo} is PUBLIC", "make it private before the portal writes anything to it" if demo else "make it private")
+    else:
+        _line(out, "WARN", f"{repo} privacy is unknown", "the answer has no private field")
+    branch = data.get("default_branch") if isinstance(data.get("default_branch"), str) else ""
+    ok &= _line(out, "OK" if branch else ("FAIL" if demo else "INFO"), f"{repo} default branch", branch or "the answer has no default branch")
+    permissions = data.get("permissions")
+    if isinstance(permissions, dict) and "push" in permissions:
+        push = bool(permissions.get("push"))
+        if demo:
+            ok &= _line(out, "OK" if push else "FAIL", f"{repo} push: {'yes' if push else 'no'}", "" if push else "this token cannot write to the demo repository: give it Contents and Pull requests read and write")
+        elif push:
+            _line(out, "INFO", f"{repo} push: yes", "this token could write to the working repo; the portal refuses to")
+        else:
+            _line(out, "INFO", f"{repo} push: no")
+    else:
+        _line(out, "WARN" if demo else "INFO", f"{repo} push: unknown", "the answer has no permissions field")
+    if demo and branch:
+        found = http.get(f"/repos/{repo}/contents/environments/sandbox/main.tf", params={"ref": branch})
+        if found is not None and found.status_code == 200:
+            ok &= _line(out, "OK", "demo repo holds environments/sandbox")
+        else:
+            working = http.get(f"/repos/{repo}/contents/intentguard", params={"ref": branch})
+            hint = ("this repository holds the working project (intentguard/ at its root), not the demo repository: build the demo repository from tools/prepare_demo_repo.py output and set GITHUB_REPO to it"
+                    if working is not None and working.status_code == 200 else "push the output of tools/prepare_demo_repo.py as the root of this repository")  # fmt: skip
+            ok &= _line(out, "FAIL", "demo repo holds environments/sandbox", hint)
+    return ok
 
 
-def _github_config(env_file: str, out: Callable[[str], None]) -> bool:
-    """The two repository settings and the one token, from the existing loader. Every message is fixed text: no name and no token is printed."""
+def github_check(env_file: str, out: Callable[[str], None], *, client: httpx.Client | None = None) -> bool:
+    """Read-only (GET only): GITHUB_REPO and, if set, GITHUB_REPO2, with the one token. Repository names are printed as owner/name; the token and every header never are."""
     from portal.scm_github import load_github_settings
 
     try:
         settings = load_github_settings(env_file)
     except ConfigError as problem:
         same = "same repository" in str(problem)
-        return _line(out, "FAIL", "GITHUB_REPO and GITHUB_SOURCE_REPO name different repositories" if same else "GITHUB_REPO and GITHUB_TOKEN are set",
-                     str(problem) if same else f"{problem}; a fine-grained token for the demo repository only: Contents, Pull requests and Commit statuses read and write, Metadata read")  # fmt: skip
-    ok = _line(out, "OK", "GITHUB_REPO and GITHUB_TOKEN are set", "(the demo infra repository: the only one the portal writes to)")
+        return _line(out, "FAIL", "GITHUB_REPO and GITHUB_REPO2 name different repositories" if same else "GITHUB_REPO and GITHUB_TOKEN are set",
+                     str(problem) if same else f"{problem}; one fine-grained token: Contents, Pull requests and Commit statuses read and write, Metadata read")  # fmt: skip
+    ok = _line(out, "OK", "GITHUB_REPO and GITHUB_TOKEN are set", f"demo infra repository {settings.repo}: the only one the portal writes to")
     if settings.source_repo:
-        _line(out, "OK", "GITHUB_SOURCE_REPO is set and differs from GITHUB_REPO", "(the working repository: never written to by the portal)")
+        _line(out, "OK", "GITHUB_REPO2 is set and differs from GITHUB_REPO", f"working repository {settings.source_repo}: never written to by the portal")
     else:
-        _line(out, "WARN", "GITHUB_SOURCE_REPO is not set", "optional: the working repository, which the portal never writes to")
-    return ok
-
-
-def _github(scm, out: Callable[[str], None]) -> bool:
-    if scm is None:
-        return _line(out, "SKIP", "GitHub is reachable", "no GitHub backend: see the settings line above")
-    if not hasattr(scm, "_call"):
-        return _line(out, "SKIP", "GitHub is reachable", "not a GitHub backend")
-    try:
-        repo = scm._call("GET", scm._base).json()
-        branch = str(repo.get("default_branch", ""))
-        present = scm._call("GET", f"{scm._base}/contents/environments/sandbox/main.tf", ok=(200, 404), params={"ref": branch}).status_code == 200
-    except Exception as problem:  # noqa: BLE001
-        return _line(out, "FAIL", "GitHub is reachable with the token", type(problem).__name__)
-    ok = _line(out, "OK", "GitHub is reachable with the token", f"default branch {branch}")
-    ok &= _line(out, "OK" if present else "FAIL", "the infrastructure repository holds environments/sandbox", "" if present else "push infra-demo/ as the repository root first")
+        _line(out, "WARN", "GITHUB_REPO2 is not set", "optional: the working repository, which the portal never writes to")
+    http = _GetOnly(settings, client)
+    ok &= _check_repo(http, out, settings.repo, "GITHUB_REPO", demo=True)
+    if settings.source_repo:
+        _check_repo(http, out, settings.source_repo, "GITHUB_REPO2", demo=False)
     return ok
 
 
@@ -242,11 +291,12 @@ def status(wf, number: str, out: Callable[[str], None]) -> int:
 
 
 def main(argv: list[str] | None = None, *, build: Callable[[str], object] | None = None, out: Callable[[str], None] = print, http: httpx.Client | None = None, runner: Callable | None = None,
-         independent: bool = True) -> int:  # fmt: skip
+         independent: bool = True, github_http: httpx.Client | None = None) -> int:  # fmt: skip
     parser = argparse.ArgumentParser(prog="python tools/e2e_live_pipeline.py")
     parser.add_argument("--env-file", default=".env")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("preflight", help="read-only checks of every layer")
+    sub.add_parser("github-check", help="read-only (GET only): the demo repo, the optional working repo, the one token, privacy, push permission, environments/sandbox")
     n = sub.add_parser("next", help="read-only: print the ONE next command and who must run it")
     n.add_argument("number", metavar="RITM", nargs="?", default=None, help="default: the number in data/last_ritm.txt")
     for name, text in (("status", "read-only: where the request is"), ("advance", "record, pull request, real plan, gate, commit status (dry run unless --apply)"),
@@ -266,7 +316,9 @@ def main(argv: list[str] | None = None, *, build: Callable[[str], object] | None
             return make_workflow(False, env_file=env_file)
 
     if args.command == "preflight":
-        return preflight(args.env_file, build, out, http=http, runner=runner, independent=independent)
+        return preflight(args.env_file, build, out, http=http, runner=runner, independent=independent, github_http=github_http)
+    if args.command == "github-check":
+        return 0 if github_check(args.env_file, out, client=github_http) else 1
     if args.command == "next":
         number = args.number or read_last_ritm()
         if number is None:
