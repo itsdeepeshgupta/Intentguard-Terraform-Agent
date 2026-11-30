@@ -8,6 +8,8 @@ closes the ticket.
 **Status of this document.** Every command below exists and is tested on fakes only. The read-only steps 0 and 1 were run on 2026-11-30
 (results in the report that came with this change). **Nothing from step 2 on has been run live.** Where a step can surprise you, it says so.
 
+**Run the commands ONE AT A TIME, never pasted as one block.** A pasted block once failed because `$RITM` was empty and every later step ran on nothing. After step 4 the new ticket number is in `data/last_ritm.txt`; at any point `PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py next` (read-only) prints the ONE next command and who must run it.
+
 Commands run from `~/terraform-agent/intentguard` in WSL. `PYTHONPATH=.` is only needed for `tools/e2e_live_pipeline.py`.
 Never paste a `.env` value, a key or the token into a screenshot, a ticket or a chat.
 
@@ -32,12 +34,19 @@ The request file is `environments/sandbox/requests/<TICKET>.tfvars.json`: one ru
    The GitHub token is fine-grained and limited to the one demo repository: Contents, Pull requests **and Commit statuses**, read and
    write; Metadata, read. Without the Commit statuses permission the check still runs but the status cannot be posted (the ticket says so).
 2. The demo repository: push the content of `infra-demo/` as the repository root of a **private** repository (a person does this; the portal
-   only adds branches, one file per pull request, and statuses). Branch protection on the default branch: a pull request, one approving
+   only adds branches, one file per pull request, and statuses). Prepare a clean copy outside the working repo with
+   `PYTHONPATH=. .venv/bin/python tools/prepare_demo_repo.py --out /tmp/infra-demo-push --repo OWNER/NAME`: it copies without `.git`, state or `.env`,
+   refuses real VPC, subnet or account ids and any credential-shaped literal, lists the files, and PRINTS (never runs) the git commands, the branch
+   protection settings and the token permissions (Contents, Pull requests, Commit statuses read and write; Metadata read). Branch protection on the default branch: a pull request, one approving
    review that is not the requester, the status check `intentguard/check`, no force pushes. The workflow file in `.github/workflows/` is for
    the older layout (it only triggers on `requests/*.tfvars.json`) and does not fire for this stack: the status comes from the portal host.
-3. The baseline variables. Copy `infra-demo/environments/sandbox/baseline.tfvars.json` to `data/baseline.tfvars.json` (git-ignored) and
-   put your real sandbox `vpc_id` and a private `subnet_id` of that VPC in it (keep `name` = `example-app`, `intentguard-demo` = `true`).
-   Set `IG_EC2_BASELINE_FILE=data/baseline.tfvars.json` in `.env`. The placeholder VPC in the tracked file is refused on purpose.
+3. The baseline variables (read-only on AWS):
+   `.venv/bin/python -m portal.apply_aws ec2-discover` lists the VPCs and subnets (only `describe-vpcs` and `describe-subnets`, after the identity check).
+   Then `.venv/bin/python -m portal.apply_aws ec2-write-baseline --vpc-id vpc-... --subnet-id subnet-...` copies the tracked baseline file to
+   `data/baseline.tfvars.json` (git-ignored) with those two ids, refuses a subnet that is not in that VPC, refuses to overwrite without `--force`, and
+   prints the two lines to put in `.env` yourself: `IG_EC2_BASELINE_FILE=data/baseline.tfvars.json` and `ALLOWED_VPC_IDS=<the vpc>`. It writes nothing
+   to `.env`. The placeholder VPC in the tracked file is refused on purpose: the refusal names the file that was read and says to replace it.
+   Prefer a subnet with `MapPublicIpOnLaunch=False` (the stack gives the instance no public IP).
 4. Ollama is running with `qwen2.5:3b` (`ollama pull qwen2.5:3b`).
 
 ## 0. Preflight (read-only)
@@ -46,7 +55,7 @@ The request file is `environments/sandbox/requests/<TICKET>.tfvars.json`: one ru
 PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py preflight
 ```
 
-Expect `OK` on every line except `WARN the baseline exists in the work folder` (not yet). Any `FAIL` says what to fix. Screenshot: the output.
+Expect `OK` on every line except `WARN the baseline exists in the work folder` (not yet). Then `PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py next` tells you what to do next. Any `FAIL` says what to fix. Screenshot: the output.
 If the workflow cannot be built (for example the VPC is not on `ALLOWED_VPC_IDS`) the other layers are still looked at.
 
 ## 1. Nothing from an earlier run is left (read-only)
@@ -79,7 +88,8 @@ It creates: one security group with **no** inbound rule, one role (EC2 trust, th
 instance (IMDSv2 required, encrypted root disk, no public IP). The instance is the only EC2 resource any request will ever touch.
 Cost: one `t3.micro`, one 8 GiB gp3 volume; free-tier status depends on your account and was not checked.
 Check in the **AWS console** (screenshot): EC2 > Instances (`example-app`, tags `intentguard-demo=true`), Security groups (`example-app-sg`,
-inbound rules: none), IAM > Roles under path `/intentguard-demo/`. Then set `ALLOW_AWS_APPLY=false` again.
+inbound rules: none), IAM > Roles under path `/intentguard-demo/`.
+**Now `unset ALLOW_AWS_APPLY`** (and make sure `.env` says `ALLOW_AWS_APPLY=false`): nothing after this step needs it until step 9.
 
 ## 4. Order the request (the employee)
 
@@ -88,7 +98,7 @@ inbound rules: none), IAM > Roles under path `/intentguard-demo/`. Then set `ALL
 .venv/bin/python -m servicenow.live order-benign --server example-app-sg --apply
 ```
 
-It prints a ticket number, `RITM00xxxxx`. Use it as `$RITM` below. Do **not** use `servicenow.live cleanup`: it deletes every `[IG-TEST]` ticket.
+It prints a ticket number, `RITM00xxxxx`, and writes only that number to `data/last_ritm.txt` (git-ignored). Use it as `$RITM` below, or let `tools/e2e_live_pipeline.py next` read the file. Do **not** use `servicenow.live cleanup`: it deletes every `[IG-TEST]` ticket.
 Check in **ServiceNow** (screenshot): the requested item shows `[IG-TEST] open 443`, the variables `example-app-sg`, `TCP`, `443`, `10.20.0.0/16`.
 
 ## 5. The agent proposes the intent (writes once)
@@ -152,6 +162,7 @@ If the plan went stale (another apply changed the state since), terraform refuse
 Check in **AWS console** (screenshot): `example-app-sg` now has exactly one inbound rule, TCP 443 from `10.20.0.0/16`; the instance is unchanged.
 Check in **ServiceNow**: `u_ig_state` = `closed`, work notes "The change was applied...", "Verified 6 checks...", "Resolved. Closing the ticket."
 Check on **GitHub**: the pull request is merged; the status stays success.
+**Now `unset ALLOW_AWS_APPLY` again** and confirm `.env` says `false`.
 
 ## 10. Optional negative runs (not yet run live)
 
@@ -173,6 +184,12 @@ rm -rf data/aws_work/ec2                                                        
 `terraform destroy` is not an allowed command here. The pull request and its branch are closed and deleted by a person on GitHub
 (the portal never deletes). Never run `python -m servicenow.live cleanup`: it deletes every `[IG-TEST]` ticket.
 Remove `data/aws_work/ec2` after a teardown: its state still lists the destroyed resources, and the next baseline must start clean.
+
+## Tickets that exist on the PDI
+
+- **RITM0010021** exists on the PDI and is yours. Clean it with `tools/e2e_live_pipeline.py cleanup-ticket RITM0010021` (dry run first, then `--apply`) and nothing else.
+  Never use `servicenow.live cleanup`: it deletes every `[IG-TEST]` ticket.
+- A ticket from the first, pasted run (RITM0010020) may also exist; check with `next RITM0010020` and clean it the same way if you do not need it.
 
 ## What is not verified
 

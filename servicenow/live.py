@@ -67,6 +67,7 @@ from intentguard.provenance_store import ProvenanceError
 from intentguard.verifier.post_approval import approver_of_record, blocking_events
 
 MARKER = "[IG-TEST]"
+LAST_RITM = Path("data") / "last_ritm.txt"  # the number of the ticket the last `order-benign --apply` made (git-ignored; the number only)
 ITEM_NAME = "Open Inbound Port"
 TARGET_FLOW = "IntentGuard Open Inbound Port"
 EXPECTED_GROUP = "Cloud Infra"
@@ -530,6 +531,12 @@ class Live:
         approvals = self.get("sysapproval_approver", admin, f"sysapproval={row['sys_id']}", "sys_id,state,approver")
         self.say(f"\nordered: {row['number']}")
         self.say(f"assignment group: {group}")
+        try:
+            LAST_RITM.parent.mkdir(parents=True, exist_ok=True)
+            LAST_RITM.write_text(str(row["number"]) + "\n", encoding="utf-8")
+            self.say(f"the number was written to {LAST_RITM.as_posix()}: `python tools/e2e_live_pipeline.py next` reads it")
+        except OSError:
+            self.say("the number could not be written to data/last_ritm.txt: copy it by hand")
         self.say(f"approval records on the ticket: {len(approvals)} (the flow may add them a few seconds later)")
         if group != EXPECTED_GROUP:
             self.say(f"WARNING: expected {EXPECTED_GROUP!r}; the flow may not be linked (run `prepare`)")

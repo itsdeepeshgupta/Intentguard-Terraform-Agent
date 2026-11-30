@@ -519,7 +519,10 @@ def test_target_aws_builds_the_ec2_stack_by_default_and_refuses_the_placeholder_
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ConfigError):  # infra-demo's baseline file names a placeholder VPC: refused until a person edits it
         make_workflow(False, env_file=aws_env(tmp_path), store_path=str(tmp_path / "p.db"), bindings_path=str(tmp_path / "b.db"))
-    wf = make_workflow(False, env_file=aws_env(tmp_path, ALLOWED_VPC_IDS="vpc-0123456789abcdef0"), store_path=str(tmp_path / "p.db"), bindings_path=str(tmp_path / "b.db"))
+    with pytest.raises(ConfigError, match="placeholder"):  # even when the placeholder is on the allow-list
+        make_workflow(False, env_file=aws_env(tmp_path, ALLOWED_VPC_IDS="vpc-0123456789abcdef0"), store_path=str(tmp_path / "p.db"), bindings_path=str(tmp_path / "b.db"))
+    mine = baseline_file(tmp_path)
+    wf = make_workflow(False, env_file=aws_env(tmp_path, IG_EC2_BASELINE_FILE=str(mine), ALLOWED_VPC_IDS=VPC), store_path=str(tmp_path / "p.db"), bindings_path=str(tmp_path / "b.db"))
     assert wf.stack is not None and type(wf.applier).__name__ == "Ec2Applier" and wf.provenance_target == "aws" and wf.provenance_path == "data/provenance.db"
     assert wf.stack.plans.sg_name == "example-app-sg" and wf.scm._writer is wf.stack.writer and type(wf.scm).__name__ == "GithubScm"
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,7 @@ from intentguard.aws_guard import ApplyRefused, authorize_apply, authorize_basel
 from intentguard.config import ConfigError
 from intentguard.intent import parse_intent_json
 from intentguard.plan_source import PLAN_FILE, produce_plan
-from intentguard.target import AWS, TargetSettings, instance_type_allowed, load_target_settings, require_allowed_vpc, vpc_allowed
+from intentguard.target import AWS, TargetError, TargetSettings, instance_type_allowed, load_target_settings, require_allowed_vpc, vpc_allowed
 from portal.apply import ApplyContext, ApplyResult, Check
 from portal.demo_vars import NotExpressible, render_request_file, to_request_vars
 
@@ -44,6 +45,8 @@ DEFAULT_WORK = ROOT / "data" / "aws_work"
 INFRA_DEMO = ROOT / "infra-demo"
 EC2_BASELINE_FILE = INFRA_DEMO / "environments" / "sandbox" / "baseline.tfvars.json"
 EC2_BASELINE_KEYS = frozenset({"vpc_id", "subnet_id", "name", "ami_id", "instance_type", "root_volume_size", "tags", "egress_rules"})
+PLACEHOLDER_VPC = "vpc-0123456789abcdef0"  # the value in the tracked baseline.tfvars.json: never a real VPC
+LOCAL_BASELINE = ROOT / "data" / "baseline.tfvars.json"
 IAM_PATH = "/intentguard-demo/"
 TAG_KEY, TAG_VALUE = "intentguard-demo", "true"
 REQUEST_FILE = "request.tfvars.json"
@@ -185,7 +188,7 @@ class AwsApplier:
 # ----- cleanup -----
 
 
-def cleanup(settings: TargetSettings, *, apply: bool = False, runner: Callable[..., Any] = subprocess.run, say: Callable[[str], None] = print, **kw: Any) -> list[str]:
+def cleanup(settings: TargetSettings, *, apply: bool = False, runner: Callable[..., Any] = subprocess.run, say: Callable[[str], None] = print, final_note: bool = True, **kw: Any) -> list[str]:
     """Delete only security groups tagged intentguard-demo=true that sit in an allowed VPC. Dry run unless apply is True."""
     if settings.target != AWS:
         raise ConfigError("cleanup is only for TARGET=aws")
@@ -205,7 +208,7 @@ def cleanup(settings: TargetSettings, *, apply: bool = False, runner: Callable[.
         aws_cli(settings, ["ec2", "delete-security-group", "--group-id", gid], runner=runner, **kw)
         say(f"deleted {gid}")
         done.append(gid)
-    if not apply:
+    if not apply and final_note:
         say("DRY RUN: nothing was deleted. Add --apply to delete.")
     return done
 
@@ -266,7 +269,12 @@ def _load_ec2_baseline(settings: TargetSettings, baseline_file: Path) -> dict:
         raise ConfigError("the baseline file could not be read") from None
     if not isinstance(data, dict) or not set(data) <= EC2_BASELINE_KEYS:
         raise ConfigError("the baseline file has a key the stack does not take")
-    require_allowed_vpc(settings, data.get("vpc_id"))
+    if data.get("vpc_id") == PLACEHOLDER_VPC:
+        raise ConfigError(f"the baseline file {baseline_file} was read and its vpc_id is still the placeholder: replace it (python -m portal.apply_aws ec2-discover, then ec2-write-baseline; docs/LIVE_RUN.md step 3)")
+    try:
+        require_allowed_vpc(settings, data.get("vpc_id"))
+    except TargetError:
+        raise ConfigError(f"the baseline file {baseline_file} was read and its vpc_id is not on ALLOWED_VPC_IDS: set ALLOWED_VPC_IDS to that VPC or fix the file (docs/LIVE_RUN.md step 3)") from None
     if not instance_type_allowed(data.get("instance_type", "t3.micro"), settings.allowed_instance_types):
         raise ConfigError("the baseline instance_type is not on ALLOWED_INSTANCE_TYPES")
     tags = data.get("tags")
@@ -344,7 +352,7 @@ def ec2_cleanup(settings: TargetSettings, *, apply: bool = False, runner: Callab
         say("terminating " + ", ".join(victims))
         aws_cli(settings, ["ec2", "wait", "instance-terminated", "--instance-ids", *victims], runner=runner, **kw)
         done += victims
-    done += cleanup(settings, apply=apply, runner=runner, say=say, **kw)  # security groups (also a dry run unless apply)
+    done += cleanup(settings, apply=apply, runner=runner, say=say, final_note=False, **kw)  # security groups (also a dry run unless apply)
     profiles = aws_cli(settings, ["iam", "list-instance-profiles", "--path-prefix", IAM_PATH], runner=runner, **kw)
     for profile in (profiles or {}).get("InstanceProfiles", []) if isinstance(profiles, dict) else []:
         name = profile.get("InstanceProfileName")
@@ -383,6 +391,62 @@ def ec2_cleanup(settings: TargetSettings, *, apply: bool = False, runner: Callab
     return done
 
 
+_VPC_ID = re.compile(r"vpc-([0-9a-f]{8}|[0-9a-f]{17})")
+_SUBNET_ID = re.compile(r"subnet-([0-9a-f]{8}|[0-9a-f]{17})")
+
+
+def ec2_discover(settings: TargetSettings, *, runner: Callable[..., Any] = subprocess.run, say: Callable[[str], None] = print, **kw: Any) -> bool:
+    """READ-ONLY: after the identity check, two describe calls (describe-vpcs, describe-subnets) in the configured region, printed so that a person
+    can choose the baseline VPC and subnet. No other call is made."""
+    if settings.target != AWS:
+        raise ConfigError("ec2-discover is only for TARGET=aws")
+    tr.caller_identity(settings, runner=runner, **{k: v for k, v in kw.items() if k in ("path", "home", "aws_binary")})
+    vpcs = aws_cli(settings, ["ec2", "describe-vpcs"], runner=runner, **kw)
+    subnets = aws_cli(settings, ["ec2", "describe-subnets"], runner=runner, **kw)
+    by_vpc: dict[str, list[dict]] = {}
+    for subnet in (subnets or {}).get("Subnets", []) if isinstance(subnets, dict) else []:
+        by_vpc.setdefault(str(subnet.get("VpcId")), []).append(subnet)
+    found = (vpcs or {}).get("Vpcs", []) if isinstance(vpcs, dict) else []
+    say(f"{len(found)} VPC(s) in region {settings.region}:")
+    for vpc in found:
+        vid = vpc.get("VpcId")
+        say(f"VPC {vid}  cidr {vpc.get('CidrBlock')}  default={bool(vpc.get('IsDefault'))}  allowed={vpc_allowed(vid, settings.allowed_vpc_ids)}")
+        for s in sorted(by_vpc.get(str(vid), []), key=lambda x: str(x.get("SubnetId"))):
+            say(f"    subnet {s.get('SubnetId')}  az {s.get('AvailabilityZone')}  cidr {s.get('CidrBlock')}  MapPublicIpOnLaunch={bool(s.get('MapPublicIpOnLaunch'))}")
+    say("The stack gives the instance no public IP: prefer a subnet with MapPublicIpOnLaunch=False. Next: python -m portal.apply_aws ec2-write-baseline --vpc-id VPC --subnet-id SUBNET")
+    return True
+
+
+def ec2_write_baseline(settings: TargetSettings, vpc_id: str, subnet_id: str, *, source: Path = EC2_BASELINE_FILE, target: Path = LOCAL_BASELINE, force: bool = False,
+                       runner: Callable[..., Any] = subprocess.run, say: Callable[[str], None] = print, **kw: Any) -> bool:  # fmt: skip
+    """Copy the tracked baseline file to `target` (outside git) with the chosen VPC and subnet. Refuses a bad id format, an existing file without force and a
+    subnet that is not in that VPC (one read-only describe-subnets). Writes nothing to .env: it prints the two lines to put there."""
+    if settings.target != AWS:
+        raise ConfigError("ec2-write-baseline is only for TARGET=aws")
+    if not _VPC_ID.fullmatch(vpc_id or "") or not _SUBNET_ID.fullmatch(subnet_id or ""):
+        raise ConfigError("--vpc-id and --subnet-id must look like vpc-0123456789abcdef0 and subnet-0123456789abcdef0")
+    if Path(target).exists() and not force:
+        raise ConfigError(f"{target} exists already: pass --force to overwrite it")
+    try:
+        data = json.loads(Path(source).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ConfigError("the tracked baseline file could not be read") from None
+    if not isinstance(data, dict) or not set(data) <= EC2_BASELINE_KEYS:
+        raise ConfigError("the tracked baseline file has a key the stack does not take")
+    tr.caller_identity(settings, runner=runner, **{k: v for k, v in kw.items() if k in ("path", "home", "aws_binary")})
+    answer = aws_cli(settings, ["ec2", "describe-subnets", "--subnet-ids", subnet_id], runner=runner, **kw)
+    found = (answer or {}).get("Subnets", []) if isinstance(answer, dict) else []
+    if len(found) != 1 or found[0].get("VpcId") != vpc_id:
+        raise ConfigError("the subnet was not found in that VPC")
+    data["vpc_id"], data["subnet_id"] = vpc_id, subnet_id
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    Path(target).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    say(f"wrote {target} (outside git). Put these two lines in .env yourself (nothing was written to .env):")
+    say(f"IG_EC2_BASELINE_FILE={Path(target).as_posix()}")
+    say(f"ALLOWED_VPC_IDS={vpc_id}")
+    return True
+
+
 def main(argv: list[str] | None = None, *, runner: Callable[..., Any] = subprocess.run, env_file: str = ".env") -> int:
     parser = argparse.ArgumentParser(prog="python -m portal.apply_aws")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -392,6 +456,11 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., Any] = subproce
     b.add_argument("--baseline-file", default=str(EC2_BASELINE_FILE))
     e = sub.add_parser("ec2-cleanup", help="teardown of the EC2 stack: tagged instances, groups, profiles, roles (dry run unless --apply)")
     e.add_argument("--apply", action="store_true")
+    sub.add_parser("ec2-discover", help="read-only: list VPCs and subnets (describe-vpcs, describe-subnets) to choose the baseline from")
+    w = sub.add_parser("ec2-write-baseline", help="write data/baseline.tfvars.json with a chosen VPC and subnet (checked read-only); writes nothing to .env")
+    w.add_argument("--vpc-id", required=True)
+    w.add_argument("--subnet-id", required=True)
+    w.add_argument("--force", action="store_true", help="overwrite an existing data/baseline.tfvars.json")
     c = sub.add_parser("cleanup", help="delete security groups tagged intentguard-demo=true (dry run unless --apply)")
     c.add_argument("--apply", action="store_true")
     s = sub.add_parser("sandbox-run", help="one real apply on the sandbox account with synthetic approval evidence")
@@ -403,6 +472,10 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., Any] = subproce
         if args.command == "cleanup":
             cleanup(settings, apply=args.apply, runner=runner)
             return 0
+        if args.command == "ec2-discover":
+            return 0 if ec2_discover(settings, runner=runner) else 1
+        if args.command == "ec2-write-baseline":
+            return 0 if ec2_write_baseline(settings, args.vpc_id, args.subnet_id, force=args.force, runner=runner) else 1
         if args.command == "ec2-cleanup":
             ec2_cleanup(settings, apply=args.apply, runner=runner)
             return 0

@@ -125,8 +125,8 @@ def test_a_request_shaped_plan_is_not_accepted_as_a_baseline(tmp_path):
 
 
 @pytest.mark.parametrize("over,error", [
-    ({"vpc_id": "vpc-0123456789abcdef0"}, TargetError),
-    ({"vpc_id": None}, TargetError),
+    ({"vpc_id": "vpc-0123456789abcdef0"}, ConfigError),
+    ({"vpc_id": None}, ConfigError),
     ({"instance_type": "m5.large"}, ConfigError),
     ({"tags": {"Application": "x"}}, ConfigError),
     ({"tags": "x"}, ConfigError),
@@ -137,6 +137,18 @@ def test_a_bad_baseline_file_is_refused_before_anything_runs(tmp_path, over, err
     with pytest.raises(error):
         A.ec2_baseline(S, baseline_file=write_baseline(tmp_path, **over), workroot=tmp_path / "w", runner=fake)
     assert fake.calls == []
+
+
+def test_the_refusal_names_the_file_and_says_what_to_do_without_printing_an_id(tmp_path):
+    path = write_baseline(tmp_path, vpc_id="vpc-0123456789abcdef0")
+    with pytest.raises(ConfigError) as placeholder:
+        A.ec2_baseline(S, baseline_file=path, workroot=tmp_path / "w", runner=Fake(plan("ec2_baseline")))
+    text = str(placeholder.value)
+    assert str(path) in text and "still the placeholder" in text and "ec2-write-baseline" in text and "LIVE_RUN.md step 3" in text and "vpc-0123456789abcdef0" not in text.replace(str(path), "")
+    other = write_baseline(tmp_path, vpc_id="vpc-0aaaaaaaaaaaaaaaa")  # a real-looking VPC that is simply not on the allow-list
+    with pytest.raises(ConfigError) as unlisted:
+        A.ec2_baseline(S, baseline_file=other, workroot=tmp_path / "w", runner=Fake(plan("ec2_baseline")))
+    assert str(other) in str(unlisted.value) and "not on ALLOWED_VPC_IDS" in str(unlisted.value) and "vpc-0aaaaaaaaaaaaaaaa" not in str(unlisted.value)
 
 
 def test_a_missing_or_unreadable_baseline_file_is_refused(tmp_path):

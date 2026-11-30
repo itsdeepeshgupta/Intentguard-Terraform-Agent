@@ -16,7 +16,9 @@ Tested on fakes only: **not yet run live.**
 from __future__ import annotations
 
 import argparse
+import re
 import sys
+from pathlib import Path
 from typing import Callable
 
 import httpx
@@ -27,6 +29,9 @@ from intentguard.target import AWS, load_target_settings
 from portal import stages as ST
 
 RITM = r"RITM[0-9]{5,9}"
+LAST_RITM = Path("data") / "last_ritm.txt"
+PY = ".venv/bin/python"
+TOOL = "PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py"
 
 
 def _line(out: Callable[[str], None], status: str, name: str, note: str = "") -> bool:
@@ -132,6 +137,70 @@ def _show(out: Callable[[str], None], results) -> int:
     return 1 if bad else 0
 
 
+def next_step(number: str, facts, rec, pr_state: str, baseline_ready: bool) -> tuple[str, str, str]:
+    """(who acts, the ONE command or action, why). Pure: from facts and the portal record, never from ticket text."""
+    cleanup = f"{TOOL} cleanup-ticket {number}   # dry run first; then add --apply"
+    if rec is not None and rec.closed:
+        return "you", cleanup, "the ticket is closed and verified; when you have your screenshots, tear down (ec2-cleanup --apply) and delete this ticket"
+    if facts.proposal_failed:
+        return "you", cleanup, "the model gave no usable intent: delete this ticket and order a new one"
+    if not facts.intent:
+        return "you", f"{PY} -m servicenow.live propose {number} --agent ollama   # dry run first; then add --apply", "no intent has been written to the ticket yet"
+    if facts.approval == "rejected":
+        return "you", cleanup, "the approval was rejected: nothing will be applied"
+    if facts.approval != "approved":
+        return "the approver", f"{PY} -m servicenow.live approve {number} --apply   # or click Approve in ServiceNow as the approver", "the request waits for the manager"
+    if rec is None or rec.plan is None:
+        if not baseline_ready:
+            return "you", f"{PY} -m portal.apply_aws ec2-baseline   # plan only; then ec2-baseline --apply --i-confirm-sandbox with ALLOW_AWS_APPLY=true", "approved, but the baseline is not in the work folder yet"
+        return "you", f"{TOOL} advance {number}   # dry run first; then add --apply", "approved: record it, open the pull request, plan from it, run the gate"
+    if rec.attack or rec.matches_form is not True:
+        return "you", cleanup, "this ticket is marked (its intent differs from the form or was not proposed by the portal): it is plan only and is never applied"
+    if rec.passed is False and rec.applied is None:
+        return "you", f"{TOOL} status {number}", "the check blocked the change (codes are in the status): read them; nothing will be applied"
+    if rec.applied is False:
+        return "you", f"{TOOL} status {number}", "the apply was blocked or failed: read the status and the work notes"
+    if rec.pr_state == "open" and pr_state != "merged":
+        url = (rec.pr or {}).get("url", "the pull request")
+        return "a person on GitHub", f"review and merge {url} (the portal never merges)", "the check passed and the pull request waits for a reviewer" if pr_state in ("open", "") else f"pull request state: {pr_state}"
+    if rec.pr_state in ("open", "merged") and not rec.applied:
+        return "you", f"export ALLOW_AWS_APPLY=true; {TOOL} sync {number} --apply --i-confirm-sandbox   # dry run first without the flags; then unset ALLOW_AWS_APPLY", "the pull request is merged: compare, apply the saved plan, verify, close"
+    if rec.applied and not rec.closed:
+        return "you", f"{TOOL} sync {number} --apply --i-confirm-sandbox   # verify and close are idempotent", "applied; verification or closing is not finished"
+    return "you", f"{TOOL} status {number}", "nothing matched: read the status"
+
+
+def next_command(wf_or_none, number: str, out: Callable[[str], None]) -> int:
+    """Read-only: ServiceNow (through the workflow's reads), the portal store, and the pull request state when GitHub is configured."""
+    if wf_or_none is None:
+        out(f"who: you\nnext: {PY} -m portal.apply_aws ec2-discover   # then ec2-write-baseline, set IG_EC2_BASELINE_FILE and ALLOWED_VPC_IDS in .env (docs/LIVE_RUN.md step 3)\nwhy: the portal workflow cannot be built yet (run `preflight` to see why)")
+        return 1
+    try:
+        facts, rec = wf_or_none.facts(number), wf_or_none.record(number)
+    except Exception as problem:  # noqa: BLE001
+        out(f"could not read {number} from ServiceNow ({type(problem).__name__}): is it an [IG-TEST] ticket of this instance?")
+        return 1
+    pr_state = ""
+    if rec is not None and rec.pr_state == "open" and getattr(wf_or_none, "scm", None) is not None:
+        try:
+            pr = wf_or_none.scm.status(number)
+            pr_state = pr.state if pr is not None else "not found"
+        except Exception:  # noqa: BLE001 - the answer says so
+            pr_state = "unreadable"
+    stack = getattr(wf_or_none, "stack", None)
+    who, command, why = next_step(number, facts, rec, pr_state, stack.plans.baseline_ready() if stack is not None else True)
+    out(f"ticket: {number}\nwho: {who}\nnext: {command}\nwhy: {why}")
+    return 0
+
+
+def read_last_ritm(path: Path = LAST_RITM) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text if re.fullmatch(RITM, text) else None
+
+
 def status(wf, number: str, out: Callable[[str], None]) -> int:
     facts = wf.facts(number)
     rec = wf.record(number)
@@ -157,6 +226,8 @@ def main(argv: list[str] | None = None, *, build: Callable[[str], object] | None
     parser.add_argument("--env-file", default=".env")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("preflight", help="read-only checks of every layer")
+    n = sub.add_parser("next", help="read-only: print the ONE next command and who must run it")
+    n.add_argument("number", metavar="RITM", nargs="?", default=None, help="default: the number in data/last_ritm.txt")
     for name, text in (("status", "read-only: where the request is"), ("advance", "record, pull request, real plan, gate, commit status (dry run unless --apply)"),
                        ("sync", "after the merge: compare, apply the saved plan, verify, close (dry run unless --apply --i-confirm-sandbox)"),
                        ("cleanup-ticket", "delete this one [IG-TEST] ticket (dry run unless --apply)")):  # fmt: skip
@@ -175,8 +246,18 @@ def main(argv: list[str] | None = None, *, build: Callable[[str], object] | None
 
     if args.command == "preflight":
         return preflight(args.env_file, build, out, http=http, runner=runner, independent=independent)
-    import re
-
+    if args.command == "next":
+        number = args.number or read_last_ritm()
+        if number is None:
+            out("no ticket number: give one, or order a ticket first (servicenow.live order-benign --server example-app-sg --apply writes data/last_ritm.txt)")
+            return 2
+        if not re.fullmatch(RITM, number):
+            out("refused: not a ticket number")
+            return 2
+        try:
+            return next_command(build(args.env_file), number, out)
+        except ConfigError:
+            return next_command(None, number, out)
     if not re.fullmatch(RITM, args.number):
         out("refused: not a ticket number")
         return 2

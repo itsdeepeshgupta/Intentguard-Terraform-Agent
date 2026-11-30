@@ -20,3 +20,10 @@ data/
 *.sqlite
 *.sqlite3
 *.bak
+old_codebase/
+report/
+mzip/
+docs/mockups/
+docs/SERVICENOW_SETUP_SUMMARY.md
+*Zone.Identifier
+*:Zone.Identifier
