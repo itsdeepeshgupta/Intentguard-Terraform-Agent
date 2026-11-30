@@ -31,6 +31,19 @@ def render_request_file(request_vars: dict) -> bytes:
     return (json.dumps(request_vars, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
+class SgWriter:
+    """The writer of the older one-group module: requests/<TICKET>.tfvars.json at the repository root, five variables."""
+
+    def __init__(self, vpc_id: str) -> None:
+        self.vpc_id = vpc_id
+
+    def render(self, tfvars: dict, ticket: str) -> bytes:
+        return render_request_file(to_request_vars(tfvars, self.vpc_id))
+
+    def path(self, ticket: str) -> str:
+        return request_file_name(ticket)
+
+
 def request_file_name(ticket: str) -> str:
     """The path in the infra repo for one ticket. The ticket number is checked: it names a branch and a file."""
     import re

@@ -36,9 +36,10 @@ def _error(step: str, problem: Exception) -> StepResult:
 
 
 class Workflow:
-    def __init__(self, backend, store: PortalStore, *, intent_llm, tf_llm, plans, gate_fn: Callable = run_gate, progress: Callable[[str], None] = lambda _: None, scm=None, applier=None, provenance_path=None, provenance_target: str = "localstack") -> None:
+    def __init__(self, backend, store: PortalStore, *, intent_llm, tf_llm, plans, gate_fn: Callable = run_gate, progress: Callable[[str], None] = lambda _: None, scm=None, applier=None, provenance_path=None, provenance_target: str = "localstack", stack=None) -> None:
         self.backend, self.store, self._intent_llm, self._tf_llm, self._plans, self._gate = backend, store, intent_llm, tf_llm, plans, gate_fn
         self.progress = progress
+        self.stack = stack  # set: the EC2 stack (portal/ec2_stack.py). The pull request is opened FIRST and the real plan is made from its content
         self.scm, self.applier = scm, applier  # None: the pipeline stops after the check (source control is not connected)
         self.provenance_path, self.provenance_target = provenance_path, provenance_target  # set: a provenance record is made at pull request time and REQUIRED at apply time
 
@@ -134,6 +135,8 @@ class Workflow:
                 self._move(number, IGState.APPROVED)
                 self._say(number, "Approval recorded. The Terraform agent is preparing the change.")
                 rec = self.store.get(number)
+            if rec.plan is None and self.stack is not None:
+                return results + self._advance_stack(number, rec, evidence)
             if rec.plan is None:
                 self.progress("the Terraform agent is writing the variables")
                 tf = TfAgent(self._tf_llm).generate(parse_intent_json(evidence.intent_text or ""))
@@ -160,7 +163,105 @@ class Workflow:
         except Exception as problem:  # noqa: BLE001
             return _error("check", problem)
 
+    # ---- the EC2 stack: the pull request first, then the real plan from its content, then the check and the commit status ----
+
+    def _pr_text(self, number: str, change: str) -> tuple[str, str]:
+        evidence, ticket = self.backend.evidence(number), self.backend.read_ticket(number)
+        t = triage(ticket.catalog_item, ticket.variables)
+        approver = evidence.approvals[0].decided_by if evidence.approvals else ""
+        body = pr_body(number, requested_by=evidence.requested_for.user_name, approved_by=approver or "", resource=t.resource, action=t.action, request_type=t.request_type, change=change)
+        return pr_title(number, t.action), body
+
+    @staticmethod
+    def _pr_record(pr) -> dict:
+        return {"number": pr.number, "url": pr.url, "title": pr.title, "body": pr.body, "branch": pr.branch, "diff": pr.diff, "path": pr.path, "head_sha": pr.head_sha,
+                "file_sha256": hashlib.sha256(pr.file_bytes).hexdigest()}  # fmt: skip
+
+    def _advance_stack(self, number: str, rec: Record, evidence) -> list[StepResult]:
+        from portal.demo_vars import NotExpressible
+
+        self.progress("the Terraform agent is writing the variables")
+        tf = TfAgent(self._tf_llm).generate(parse_intent_json(evidence.intent_text or ""))
+        if tf.tfvars is None:
+            return [StepResult("plan", "error", f"the model gave no usable variables ({tf.refusal})", {"refusal": tf.refusal})]
+        rec = self._update(number, tfvars=tf.tfvars)
+        try:
+            data = self.stack.render(tf.tfvars, number)
+        except NotExpressible:
+            self._move(number, IGState.BLOCKED)
+            self._say(number, "IntentGuard did not plan this request: it cannot be written as one inbound-rule request file for this stack.")
+            return [StepResult("plan", "blocked", "the variables cannot be written as a request file for this stack", {"codes": ["NOT_EXPRESSIBLE"]})]
+        attack = bool(rec.attack or rec.matches_form is not True)  # an intent that differs from the form: plan only, no pull request, never applied
+        pr = None
+        results: list[StepResult] = []
+        if self.scm is not None and not attack:
+            self.progress("opening the pull request")
+            title, body = self._pr_text(number, f"1 request file added ({self.stack.writer.path(number)})")
+            pr = self.scm.open_pr(number, title, body, tf.tfvars)
+            data = pr.file_bytes  # the plan is made from the content of the pull request, not from what was rendered here
+            rec = self._update(number, pr=self._pr_record(pr), pr_state="open")
+            results.append(StepResult("pull request", "done", f"pull request #{pr.number} opened"))
+        self.progress("making the Terraform plan on the sandbox account")
+        try:
+            plan = self.stack.plans.plan_request(number, data)
+        except Exception as problem:  # noqa: BLE001 - no plan, so no check: the pull request must not look fine
+            if pr is not None:
+                self._post_status(number, pr.head_sha, False, ("PLAN_FAILED",))
+            self._move(number, IGState.BLOCKED)
+            self._say(number, "No plan could be made for this request (the identity or VPC check, the baseline or terraform refused or failed). Nothing was applied.")
+            return results + [_error("plan", problem)]
+        rec = self._update(number, plan=plan)
+        results.append(StepResult("plan", "done", "the plan is ready"))
+        self.progress("IntentGuard is checking the plan")
+        return results + [self._stack_check(number, rec, pr)]
+
+    def _post_status(self, number: str, sha: str, passed: bool, codes: tuple[str, ...]) -> None:
+        post = getattr(self.scm, "post_status", None)
+        if post is None:
+            return
+        try:
+            post(sha, passed, codes)
+        except Exception:  # noqa: BLE001 - a status that cannot be posted never stops the pipeline; the ticket says so
+            self._say(number, "The commit status intentguard/check could not be posted to GitHub.")
+
+    def _stack_check(self, number: str, rec: Record, pr_obj=None) -> StepResult:
+        """The gate on the real plan, then the commit status on the pull request's head commit (success or failure, codes only)."""
+        evidence = self.backend.evidence(number)
+        verdict = self._gate(evidence, rec.plan)
+        passed, codes, summary = bool(verdict.passed), list(verdict.codes), verdict.summary
+        current = None
+        if rec.pr and self.scm is not None:
+            current = pr_obj or self.scm.status(number)
+            if current is None or current.head_sha != rec.pr.get("head_sha") or hashlib.sha256(current.file_bytes).hexdigest() != rec.pr.get("file_sha256"):
+                passed, codes, summary = False, codes + ["PR_CHANGED_SINCE_PLAN"], "BLOCKED: pull request changed since the plan was made"  # the plan is not of this content
+        if passed and current is not None and self.provenance_path:
+            try:
+                try:
+                    known = self._provenance_for(evidence, rec.plan)
+                except Exception:  # noqa: BLE001 - no store yet
+                    known = None
+                if known is None:
+                    self._record_provenance(number, current)  # binds this plan to the head commit and the exact file
+            except Exception:  # noqa: BLE001 - fail closed
+                passed, codes, summary = False, codes + ["PROVENANCE_NOT_RECORDED"], "BLOCKED: the provenance record could not be made"
+        rec = replace(self.store.get(number) or rec, passed=passed, codes=tuple(codes), summary=summary)
+        changed = rec.noted_summary != rec.summary
+        note = self._note(number, rec)
+        if current is not None:
+            self._post_status(number, current.head_sha, passed, tuple(codes))
+        if not passed:
+            self._move(number, IGState.BLOCKED)
+            if changed:
+                self._say(number, "IntentGuard blocked the change: " + ", ".join(codes))
+        elif current is not None:
+            self._move(number, IGState.PR_OPEN)
+            if changed:
+                self._say(number, f"Pull request #{current.number} is open and the check passed. It needs a human reviewer to merge it.")
+        return StepResult("check", "done" if passed else "blocked", "PASS" if passed else "BLOCKED", {"codes": codes, "summary": summary, "note": note.status})
+
     def _check(self, number: str, rec: Record) -> StepResult:
+        if self.stack is not None:
+            return self._stack_check(number, rec)
         verdict = self._gate(self.backend.evidence(number), rec.plan)  # fresh evidence: a comment added since approval is visible here
         rec = replace(self.store.get(number) or rec, passed=verdict.passed, codes=tuple(verdict.codes), summary=verdict.summary)
         changed = rec.noted_summary != rec.summary  # a repeated verdict is not announced again
@@ -255,6 +356,8 @@ class Workflow:
                 if not verdict.passed:
                     self._update(number, passed=False, codes=tuple(verdict.codes), summary=verdict.summary)
                     return self._block_apply(number, "Not applied: the check no longer passes (" + ", ".join(verdict.codes) + ").", tuple(verdict.codes))
+                if pr.head_sha != (rec.pr or {}).get("head_sha"):  # with provenance the gate above already says PROV_COMMIT_MISMATCH; this is the same comparison without it
+                    return self._block_apply(number, "Not applied: the head commit of the merged pull request is not the commit that was checked (MERGED_HEAD_DIFFERS).", ("MERGED_HEAD_DIFFERS",))
                 if self.applier is None:
                     return [StepResult("apply", "refused", "no applier is connected")]
                 self.progress("applying the merged change")

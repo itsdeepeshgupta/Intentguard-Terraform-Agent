@@ -19,8 +19,8 @@ from pathlib import Path
 import httpx
 
 from intentguard.config import ConfigError, _Values
-from portal.demo_vars import render_request_file, request_file_name, to_request_vars
-from portal.scm import PullRequest, diff_text
+from portal.demo_vars import SgWriter, request_file_name
+from portal.scm import STATUS_CONTEXT, PullRequest, diff_text, status_description
 
 API = "https://api.github.com"
 _REPO = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
@@ -52,8 +52,9 @@ def load_github_settings(env_file: str | Path | None = ".env") -> GithubSettings
 class GithubScm:
     label = "github"
 
-    def __init__(self, settings: GithubSettings, vpc_id: str, *, client: httpx.Client | None = None) -> None:
+    def __init__(self, settings: GithubSettings, vpc_id: str, *, client: httpx.Client | None = None, writer=None) -> None:
         self._s, self._vpc = settings, vpc_id
+        self._writer = writer or SgWriter(vpc_id)  # decides the file a request writes and where it lives in the repository
         self._http = client or httpx.Client(base_url=API, timeout=30.0)
         self._base = f"/repos/{settings.repo}"
 
@@ -75,8 +76,7 @@ class GithubScm:
             raise ScmError(f"github answered {response.status_code} to {method} {path.split('/', 3)[-1][:40]}")
         return response
 
-    @staticmethod
-    def _branch(ticket: str) -> str:
+    def _branch(self, ticket: str) -> str:
         request_file_name(ticket)  # validates the ticket number
         return f"intentguard/{ticket.lower()}"
 
@@ -102,8 +102,8 @@ class GithubScm:
     # ----- the ScmBackend interface -----
 
     def open_pr(self, ticket: str, title: str, body: str, tfvars: dict) -> PullRequest:
-        path, branch = request_file_name(ticket), self._branch(ticket)
-        data = render_request_file(to_request_vars(tfvars, self._vpc))
+        path, branch = self._writer.path(ticket), self._branch(ticket)
+        data = self._writer.render(tfvars, ticket)
         existing = self._find(ticket)
         if existing is not None:
             return self._to_pr(existing, path)  # one pull request per ticket
@@ -119,4 +119,12 @@ class GithubScm:
         if row is None:
             return None
         full = self._call("GET", f"{self._base}/pulls/{int(row['number'])}").json()  # the list view has no merged_by or merge_commit_sha
-        return self._to_pr(full, request_file_name(ticket))
+        return self._to_pr(full, self._writer.path(ticket))
+
+    def post_status(self, sha: str, passed: bool, codes: tuple[str, ...]) -> None:
+        """The commit status `intentguard/check` on one commit: success or failure, a fixed sentence and reason codes only. It never
+        merges, approves or deletes anything: it is the only thing this method does."""
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ScmError("refused: a commit status goes on a full commit id")
+        self._call("POST", f"{self._base}/statuses/{sha}", json={"state": "success" if passed else "failure", "context": STATUS_CONTEXT,
+                                                                   "description": status_description(passed, tuple(codes))})  # fmt: skip

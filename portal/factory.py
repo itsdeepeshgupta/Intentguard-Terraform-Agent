@@ -22,8 +22,20 @@ def make_aws_workflow(target, env_file: str, model: str, ollama_url: str, bindin
 
     v = _Values(env_file, prefixes=("IG_",))
     vpc = v.get("IG_AWS_VPC_ID") or (target.allowed_vpc_ids[0] if len(target.allowed_vpc_ids) == 1 else "")
-    if not vpc:
-        raise ConfigError("set IG_AWS_VPC_ID (or exactly one ALLOWED_VPC_IDS entry) for TARGET=aws")
+    if not vpc and (v.get("IG_AWS_STACK") or "ec2").lower() != "ec2":
+        raise ConfigError("set IG_AWS_VPC_ID (or exactly one ALLOWED_VPC_IDS entry) for TARGET=aws")  # the EC2 stack takes its VPC from the baseline file
+    if (v.get("IG_AWS_STACK") or "ec2").lower() == "ec2":  # the default: the full EC2 stack, rule add only; IG_AWS_STACK=sg_port keeps the older one-group module
+        from portal.ec2_stack import Ec2Stack
+
+        from pathlib import Path
+
+        from portal.apply_aws import EC2_BASELINE_FILE
+
+        # IG_EC2_BASELINE_FILE: a copy of baseline.tfvars.json outside git (data/ is ignored) that holds the real VPC and subnet ids
+        stack = Ec2Stack(target, baseline_file=Path(v.get("IG_EC2_BASELINE_FILE") or EC2_BASELINE_FILE))  # refuses here: a VPC that is not on ALLOWED_VPC_IDS
+        return Workflow(PortalLive(env_file, bindings_path), PortalStore(store_path), intent_llm=OllamaClient(model, base_url=ollama_url), tf_llm=OllamaClient(model, base_url=ollama_url),
+                        plans=stack.plans, progress=progress, scm=GithubScm(load_github_settings(env_file), stack.plans.vpc_id, writer=stack.writer), applier=stack.applier,
+                        provenance_path="data/provenance.db", provenance_target="aws", stack=stack)  # fmt: skip
     plans = AwsPlans(target, vpc, state_bucket=v.get("IG_TF_STATE_BUCKET"))
     return Workflow(PortalLive(env_file, bindings_path), PortalStore(store_path), intent_llm=OllamaClient(model, base_url=ollama_url), tf_llm=OllamaClient(model, base_url=ollama_url),
                     plans=plans, progress=progress, scm=GithubScm(load_github_settings(env_file), vpc), applier=AwsApplier(target, plans),

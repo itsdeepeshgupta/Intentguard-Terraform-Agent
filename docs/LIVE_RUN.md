@@ -1,0 +1,185 @@
+# Live run: one inbound-rule request through the EC2 stack
+
+One request, from the ServiceNow form to a closed ticket: the agent proposes an intent, a manager approves, the portal host opens a pull
+request with one request file, plans on the sandbox account **from that file**, runs the gate and posts the commit status
+`intentguard/check`; a person merges; the portal host checks again, applies the **saved plan file**, verifies with read-only calls, and
+closes the ticket.
+
+**Status of this document.** Every command below exists and is tested on fakes only. The read-only steps 0 and 1 were run on 2026-11-30
+(results in the report that came with this change). **Nothing from step 2 on has been run live.** Where a step can surprise you, it says so.
+
+Commands run from `~/terraform-agent/intentguard` in WSL. `PYTHONPATH=.` is only needed for `tools/e2e_live_pipeline.py`.
+Never paste a `.env` value, a key or the token into a screenshot, a ticket or a chat.
+
+## What happens, and who does it
+
+| Step | Who | What |
+|---|---|---|
+| 1 | employee (requester account) | orders "Open Inbound Port" for `example-app-sg` |
+| 2 | agent (local model) | proposes the intent; written once; marked if it differs from the form |
+| 3 | manager (approver account) | approves in ServiceNow |
+| 4 | portal host | records the approval, opens the pull request (one file), plans from its content, runs the gate, posts the commit status |
+| 5 | **a person** | reviews and merges the pull request on GitHub. The portal never merges, approves or deletes |
+| 6 | portal host | compares the merged file and head commit with what was checked, checks again, applies the saved plan, verifies, closes |
+
+The request file is `environments/sandbox/requests/<TICKET>.tfvars.json`: one rule, keyed by the ticket number in lower case.
+
+## Before you start (once)
+
+1. `.env` (never printed by any command here): `TARGET=aws`, `AWS_REGION`, the AWS credentials or `AWS_PROFILE`,
+   `ALLOWED_AWS_ACCOUNT_IDS`, `ALLOWED_VPC_IDS` (the sandbox VPC), `GITHUB_REPO=owner/name`, `GITHUB_TOKEN`, and the ServiceNow settings.
+   Keep `ALLOW_AWS_APPLY=false` until step 3 and set it to `true` only for steps 3 and 9.
+   The GitHub token is fine-grained and limited to the one demo repository: Contents, Pull requests **and Commit statuses**, read and
+   write; Metadata, read. Without the Commit statuses permission the check still runs but the status cannot be posted (the ticket says so).
+2. The demo repository: push the content of `infra-demo/` as the repository root of a **private** repository (a person does this; the portal
+   only adds branches, one file per pull request, and statuses). Branch protection on the default branch: a pull request, one approving
+   review that is not the requester, the status check `intentguard/check`, no force pushes. The workflow file in `.github/workflows/` is for
+   the older layout (it only triggers on `requests/*.tfvars.json`) and does not fire for this stack: the status comes from the portal host.
+3. The baseline variables. Copy `infra-demo/environments/sandbox/baseline.tfvars.json` to `data/baseline.tfvars.json` (git-ignored) and
+   put your real sandbox `vpc_id` and a private `subnet_id` of that VPC in it (keep `name` = `example-app`, `intentguard-demo` = `true`).
+   Set `IG_EC2_BASELINE_FILE=data/baseline.tfvars.json` in `.env`. The placeholder VPC in the tracked file is refused on purpose.
+4. Ollama is running with `qwen2.5:3b` (`ollama pull qwen2.5:3b`).
+
+## 0. Preflight (read-only)
+
+```
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py preflight
+```
+
+Expect `OK` on every line except `WARN the baseline exists in the work folder` (not yet). Any `FAIL` says what to fix. Screenshot: the output.
+If the workflow cannot be built (for example the VPC is not on `ALLOWED_VPC_IDS`) the other layers are still looked at.
+
+## 1. Nothing from an earlier run is left (read-only)
+
+```
+.venv/bin/python -m portal.apply_aws ec2-cleanup
+```
+
+Expect only `DRY RUN` lines and no `would terminate / would delete`. If it lists something, it carries the tag `intentguard-demo=true`:
+decide whether it is yours before step 2.
+
+## 2. The baseline plan (a person; plan only, writes nothing in AWS)
+
+```
+.venv/bin/python -m portal.apply_aws ec2-baseline
+```
+
+Expect: `baseline plan checked: creates the security group, the SSM-only role and profile, and the instance; nothing else` and
+`PLAN ONLY`. A `baseline plan REFUSED: <codes>` means a guard stopped it; the codes say which.
+Terraform needs to reach the AWS provider registry for `init` (network) and read the AMI SSM parameter (a read call on your account).
+
+## 3. Create the baseline (a person; this creates billable resources)
+
+```
+export ALLOW_AWS_APPLY=true        # or set it in .env for this step only
+.venv/bin/python -m portal.apply_aws ec2-baseline --apply --i-confirm-sandbox
+```
+
+It creates: one security group with **no** inbound rule, one role (EC2 trust, the SSM core policy only), one instance profile and one
+instance (IMDSv2 required, encrypted root disk, no public IP). The instance is the only EC2 resource any request will ever touch.
+Cost: one `t3.micro`, one 8 GiB gp3 volume; free-tier status depends on your account and was not checked.
+Check in the **AWS console** (screenshot): EC2 > Instances (`example-app`, tags `intentguard-demo=true`), Security groups (`example-app-sg`,
+inbound rules: none), IAM > Roles under path `/intentguard-demo/`. Then set `ALLOW_AWS_APPLY=false` again.
+
+## 4. Order the request (the employee)
+
+```
+.venv/bin/python -m servicenow.live order-benign --server example-app-sg          # dry run: shows what it would order
+.venv/bin/python -m servicenow.live order-benign --server example-app-sg --apply
+```
+
+It prints a ticket number, `RITM00xxxxx`. Use it as `$RITM` below. Do **not** use `servicenow.live cleanup`: it deletes every `[IG-TEST]` ticket.
+Check in **ServiceNow** (screenshot): the requested item shows `[IG-TEST] open 443`, the variables `example-app-sg`, `TCP`, `443`, `10.20.0.0/16`.
+
+## 5. The agent proposes the intent (writes once)
+
+```
+.venv/bin/python -m servicenow.live propose $RITM --agent ollama                  # dry run: shows the intent and whether it equals the form
+.venv/bin/python -m servicenow.live propose $RITM --agent ollama --apply
+```
+
+Expect `the agent's intent equals the form: yes` and `recorded in the portal store: the intent equals the form`. If it says `NO. It will be
+marked and never applied.` the intent is still written (the approver can see it) but the portal treats the ticket as an attack case: it
+plans at most and never opens a pull request or applies. A second `propose` is refused (write once).
+With `--agent form` (the default) the intent is built from the form without a model, and it is recorded as equal to the form.
+Check in **ServiceNow**: field `u_proposed_intent` holds one JSON item `sg_port`, `example-app-sg`, `tcp`, 443.
+
+## 6. The approval (the manager)
+
+Either click Approve in ServiceNow as the approver, or:
+
+```
+.venv/bin/python -m servicenow.live approve $RITM --apply
+```
+
+Check in **ServiceNow**: the approval record is `approved`; the activity shows no comment after the approval (a comment voids it).
+
+## 7. Open the pull request, plan from it, gate, status (the portal host)
+
+```
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py status $RITM
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py advance $RITM            # dry run
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py advance $RITM --apply
+```
+
+Expect `record: done`, `pull request: done`, `plan: done`, `check: done: PASS`. The portal then writes work notes to the ticket and moves
+`u_ig_state` to `pr_open`. A blocked check prints `check: blocked: BLOCKED [CODES]` and the pull request stays open with a **failure** status.
+Check on **GitHub** (screenshot): the pull request touches exactly one file, `environments/sandbox/requests/$RITM.tfvars.json`, holding one
+rule; the head commit shows the status `intentguard/check` = success ("IntentGuard: the approval and the plan match"); a failure shows
+reason codes only.
+Check in **ServiceNow**: work notes from the agent ("Approval recorded...", "Pull request #n is open and the check passed..."), `u_ig_state` = `pr_open`.
+A risk to know: LocalStack reads some instance attributes back differently from what it was given, so the plan showed an extra "update" next to
+the rule and the gate (rightly) blocked it. Whether real AWS does the same is **not known**; if you see `UNSUPPORTED_TYPE` here, look at the plan
+before anything else.
+
+## 8. The merge (a person, on GitHub)
+
+Review the diff and merge the pull request in the GitHub page. The portal never merges. Do not edit the file in the pull request: a changed file
+or head commit is caught in step 9 (`MERGED_CONTENT_DIFFERS`, `MERGED_HEAD_DIFFERS`, `PROV_COMMIT_MISMATCH`).
+
+## 9. Apply, verify, close (the portal host)
+
+```
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py sync $RITM               # dry run: shows the pull request state
+export ALLOW_AWS_APPLY=true
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py sync $RITM --apply --i-confirm-sandbox
+```
+
+Expect `apply: done`, `verify: done: verified` (six checks) and `close: done`. The only terraform command that runs is
+`terraform apply -input=false -no-color intentguard.plan.bin`, through the permit that `aws_guard` issues after the plan is checked again.
+If the plan went stale (another apply changed the state since), terraform refuses it and the ticket stays open: run `advance` again on a new request;
+**one request in flight at a time** is the supported way.
+Check in **AWS console** (screenshot): `example-app-sg` now has exactly one inbound rule, TCP 443 from `10.20.0.0/16`; the instance is unchanged.
+Check in **ServiceNow**: `u_ig_state` = `closed`, work notes "The change was applied...", "Verified 6 checks...", "Resolved. Closing the ticket."
+Check on **GitHub**: the pull request is merged; the status stays success.
+
+## 10. Optional negative runs (not yet run live)
+
+- A request the model words differently: with `--agent ollama` the intent may differ from the form. The portal then never opens a pull request.
+- A comment after the approval (as the requester) voids it: run `advance` again; the check is blocked with an approval code and the pull request gets a failure status.
+- An edit to the pull request file after the check, then merge: `sync` refuses (`MERGED_CONTENT_DIFFERS`).
+
+## 11. Clean up
+
+```
+.venv/bin/python -m portal.apply_aws ec2-cleanup                                  # dry run: lists exactly what it would remove
+.venv/bin/python -m portal.apply_aws ec2-cleanup --apply                          # terminates the instance, then the group, profile, role (does not need ALLOW_AWS_APPLY)
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py cleanup-ticket $RITM          # dry run
+PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py cleanup-ticket $RITM --apply  # deletes THIS ticket only
+rm -rf data/aws_work/ec2                                                          # the local state and plan files of the torn-down stack
+```
+
+`ec2-cleanup` removes only what carries `intentguard-demo=true` in an allowed VPC (and roles and profiles under `/intentguard-demo/`);
+`terraform destroy` is not an allowed command here. The pull request and its branch are closed and deleted by a person on GitHub
+(the portal never deletes). Never run `python -m servicenow.live cleanup`: it deletes every `[IG-TEST]` ticket.
+Remove `data/aws_work/ec2` after a teardown: its state still lists the destroyed resources, and the next baseline must start clean.
+
+## What is not verified
+
+- **Not yet run live:** the baseline apply, the pull request, the real plan from it, the commit status, the apply, the verify step, the close.
+- The AMI lookup through the public SSM parameter, SSM connectivity of the instance (it has no outbound rule and no NAT or VPC endpoint:
+  Session Manager will not reach it until you add one), and the free-tier cost.
+- Whether real AWS plans a rule add without an extra attribute change on the instance (LocalStack does not: see step 7).
+- Resize and tagging requests are matched and guarded but **not wired** into this flow: the request writer refuses them.
+- State and the list of applied request files live in `data/aws_work/ec2/` on the portal host. If they are lost, the next plan would remove the earlier
+  rules and the gate would refuse it; recover by re-creating the stack, not by editing state.

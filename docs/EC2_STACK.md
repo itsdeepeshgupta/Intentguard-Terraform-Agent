@@ -113,3 +113,13 @@ SSM connectivity, and whether a real update plan shows only the changed attribut
 **Not built:** the portal workflow and pull-request flow still use the earlier one-group module (`sg_port`); wiring this stack into them (a request writer for
 the merged request files, the plan source for `environments/sandbox`, the verify step for instances and tags) is not done. State is local to the work folder
 (`data/aws_work/ec2/`, git-ignored): if it is lost, the teardown still finds everything by tag.
+
+## The live flow for a rule-add request
+
+The portal (`portal/ec2_stack.py`, `portal/workflow.py`) drives this stack for **one request type: add one inbound rule**. Order: the pull
+request is opened first with the one request file, the real plan is made from that file's bytes in the same work folder (and so with the same
+state) as the baseline, the gate runs, and the commit status `intentguard/check` is posted on the pull request's head commit (reason codes
+only). After a person merges, the merged file bytes and head commit are compared with what was checked, the gate runs again with the provenance
+record, the saved plan file is applied through the permit, and the result is verified with read-only describe calls against the approved intent.
+Run it with `docs/LIVE_RUN.md` and `tools/e2e_live_pipeline.py`. Tested on fakes only; **not yet run live**. Resize and tagging stay matched and
+guarded but unwired (the request writer refuses them).

@@ -8,10 +8,11 @@ facts only (never ticket free text). A merge is always done by a human, never by
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, replace
 from typing import Protocol
 
-from portal.demo_vars import render_request_file, request_file_name, to_request_vars
+from portal.demo_vars import SgWriter
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,21 @@ class ScmBackend(Protocol):
 
     def open_pr(self, ticket: str, title: str, body: str, tfvars: dict) -> PullRequest: ...
     def status(self, ticket: str) -> PullRequest | None: ...
+    def post_status(self, sha: str, passed: bool, codes: tuple[str, ...]) -> None: ...
+
+
+STATUS_CONTEXT = "intentguard/check"
+_CODE = re.compile(r"[A-Z][A-Z0-9_]{2,60}")
+
+
+def status_description(passed: bool, codes: tuple[str, ...]) -> str:
+    """The text of the commit status: a fixed sentence and reason codes only (a code is an upper-case identifier). Never a plan
+    value, an address, a ticket field or free text: anything that is not shaped like a code is dropped. At most 140 characters,
+    which is what GitHub accepts."""
+    if passed:
+        return "IntentGuard: the approval and the plan match"
+    kept = [c for c in dict.fromkeys(codes) if isinstance(c, str) and _CODE.fullmatch(c)]
+    return ("IntentGuard blocked: " + ",".join(kept))[:140] if kept else "IntentGuard blocked"
 
 
 def pr_title(ticket: str, action: str) -> str:
@@ -60,20 +76,24 @@ def sha1_hex(data: bytes) -> str:
 class MockScm:
     label = "demo-data"
 
-    def __init__(self, vpc_id: str = "vpc-00000000") -> None:
-        self._vpc = vpc_id
+    def __init__(self, vpc_id: str = "vpc-00000000", writer=None) -> None:
+        self._writer = writer or SgWriter(vpc_id)
         self._prs: dict[str, PullRequest] = {}
         self._counter = 0
+        self.statuses: list[tuple[str, str, str]] = []  # (head sha, state, description) of every commit status posted
 
     def open_pr(self, ticket: str, title: str, body: str, tfvars: dict) -> PullRequest:
         if ticket in self._prs:
             return self._prs[ticket]  # idempotent: one pull request per ticket
         self._counter += 1
-        data = render_request_file(to_request_vars(tfvars, self._vpc))
+        data = self._writer.render(tfvars, ticket)
         pr = PullRequest(self._counter, f"https://example.invalid/infra/pull/{self._counter}", title, body, f"intentguard/{ticket.lower()}", diff_text(data),
-                         path=request_file_name(ticket), head_sha=sha1_hex(data), file_bytes=data)  # fmt: skip
+                         path=self._writer.path(ticket), head_sha=sha1_hex(data), file_bytes=data)  # fmt: skip
         self._prs[ticket] = pr
         return pr
+
+    def post_status(self, sha: str, passed: bool, codes: tuple[str, ...]) -> None:
+        self.statuses.append((sha, "success" if passed else "failure", status_description(passed, codes)))
 
     def status(self, ticket: str) -> PullRequest | None:
         return self._prs.get(ticket)

@@ -343,7 +343,7 @@ def test_target_aws_builds_a_workflow_with_github_the_aws_plans_and_provenance(t
         monkeypatch.delenv(name, raising=False)
     from portal.factory import make_workflow
 
-    wf = make_workflow(False, env_file=aws_env(tmp_path), store_path=str(tmp_path / "p.db"), bindings_path=str(tmp_path / "b.db"))
+    wf = make_workflow(False, env_file=aws_env(tmp_path, IG_AWS_STACK="sg_port"), store_path=str(tmp_path / "p.db"), bindings_path=str(tmp_path / "b.db"))  # the older one-group module
     assert type(wf.scm).__name__ == "GithubScm" and type(wf.applier).__name__ == "AwsApplier" and type(wf._plans).__name__ == "AwsPlans"
     assert wf.provenance_path == "data/provenance.db" and wf.provenance_target == "aws" and wf._plans.vpc_id == VPC
 
@@ -353,10 +353,10 @@ def test_building_the_aws_workflow_needs_one_vpc_and_a_github_token(tmp_path, mo
         monkeypatch.delenv(name, raising=False)
     from portal.factory import make_workflow
 
-    two = aws_env(tmp_path, ALLOWED_VPC_IDS=f"{VPC},{OTHER_VPC}")
+    two = aws_env(tmp_path, ALLOWED_VPC_IDS=f"{VPC},{OTHER_VPC}", IG_AWS_STACK="sg_port")
     with pytest.raises(ConfigError):
         make_workflow(False, env_file=two, store_path=str(tmp_path / "p.db"))
-    no_token = aws_env(tmp_path, GITHUB_TOKEN=None)
+    no_token = aws_env(tmp_path, GITHUB_TOKEN=None, IG_AWS_STACK="sg_port")
     with pytest.raises(ConfigError):
         make_workflow(False, env_file=no_token, store_path=str(tmp_path / "p.db"))
 

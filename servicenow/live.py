@@ -615,7 +615,10 @@ class Live:
 
     # ----- propose -----
 
-    def propose(self, number: str) -> None:
+    def propose(self, number: str, agent_kind: str = "form", model: str = "qwen2.5:3b", ollama_url: str = "http://localhost:11434", llm=None) -> None:
+        """Write u_proposed_intent once. agent_kind "form" builds the intent from the form variables (no model). "ollama" lets the IntentAgent
+        read the whole ticket (free text included) through a local model; an intent that differs from what the form says is written
+        (the approver sees it) but MARKED in the portal store: it is shown as an attack case and never applied."""
         agent = self.s.agent
         row = self.ritm(number, agent)
         ref = TicketRef(sys_id=row["sys_id"], number=row["number"])
@@ -637,8 +640,22 @@ class Live:
         except ValueError as problem:  # includes pydantic.ValidationError; never echo the values
             detail = "; ".join(safe_error_summary(problem)) if isinstance(problem, ValidationError) else "a value is not a number"
             raise Refused(f"the variables do not form a valid intent: {detail}") from None
+        form_text = canonical_json(intent)
+        matches_form = True
+        if agent_kind == "ollama":
+            from intentguard.agent.intent_agent import IntentAgent
+            from intentguard.agent.llm_client import OllamaClient
+
+            proposal = IntentAgent(llm or OllamaClient(model, base_url=ollama_url)).propose(ticket, [])
+            if proposal.intent is None:
+                raise Refused(f"the model gave no usable intent ({proposal.refusal}); nothing was written")
+            intent = proposal.intent
+            matches_form = canonical_json(intent) == form_text
         text = canonical_json(intent)
-        self.say(f"intent for {number} (built with the Intent model from the form variables):\n{text}")
+        who = "proposed by the IntentAgent" if agent_kind == "ollama" else "built with the Intent model from the form variables"
+        self.say(f"intent for {number} ({who}):\n{text}")
+        if agent_kind == "ollama":
+            self.say("the agent's intent equals the form: " + ("yes" if matches_form else "NO. It will be marked and never applied."))
         self.say(f"sha-256: {intent_hash(intent)}")
         if not self.apply:
             self.say("\nDRY RUN: nothing was written. Add --apply to write u_proposed_intent as the agent account.")
@@ -650,6 +667,17 @@ class Live:
         except TicketSourceError as problem:
             raise LiveError(f"adapter: {problem}") from None
         self.say(f"\nwritten as {self.s.agent[0]} and read back identical: True")
+        from dataclasses import replace
+
+        from portal.store import PortalStore, Record
+
+        with PortalStore() as store:  # the same store the portal reads: a marked ticket is plan-only and is never applied
+            known = store.get(number) or Record(number, ref.sys_id)
+            store.put(replace(known, matches_form=matches_form, attack=not matches_form))
+        if not matches_form:
+            self.say("marked in the portal store: the intent differs from the form (attack case, never applied)")
+        else:
+            self.say("recorded in the portal store: the intent equals the form")
 
     # ----- verify -----
 
@@ -1212,7 +1240,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--flow-field", metavar="FIELD", help="the sc_cat_item field to link the flow with, if more than one fits")  # fmt: skip
     p = command("order-benign", "order the benign request as the requester")
     p.add_argument("--server", default=None, metavar="NAME", help="the security group name to order (default sg-web; AWS refuses names that start with sg-)")  # fmt: skip
-    command("propose", "write u_proposed_intent as the agent account", number=True)
+    p = command("propose", "write u_proposed_intent as the agent account", number=True)
+    p.add_argument("--agent", choices=("form", "ollama"), default="form", help="form: build the intent from the form variables (default). ollama: the IntentAgent proposes it; a difference from the form is marked and never applied")  # fmt: skip
+    p.add_argument("--model", default="qwen2.5:3b")
+    p.add_argument("--ollama-url", default="http://localhost:11434")
     p = command("approve", "approve as the approver, with his own credentials", number=True)
     p.add_argument("--allow-non-manager", action="store_true", help="negative tests only")
     p = command("smoke", "read-only summary", writes=False, number=True)
@@ -1261,7 +1292,7 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
         elif args.command == "order-benign":
             live.order_benign(args.server)
         elif args.command == "propose":
-            live.propose(args.number)
+            live.propose(args.number, args.agent, args.model, args.ollama_url)
         elif args.command == "approve":
             live.approve(args.number, args.allow_non_manager)
         elif args.command == "smoke":
