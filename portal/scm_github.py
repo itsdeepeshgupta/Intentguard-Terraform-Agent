@@ -23,7 +23,7 @@ from portal.demo_vars import SgWriter, request_file_name
 from portal.scm import STATUS_CONTEXT, PullRequest, diff_text, status_description
 
 API = "https://api.github.com"
-_REPO = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+_REPO = re.compile(r"(?!\.+/)[A-Za-z0-9_.-]{1,100}/(?!\.+$)[A-Za-z0-9_.-]{1,100}")  # used with fullmatch; "." and ".." are not an owner or a name (path traversal)
 
 
 class ScmError(ConfigError):
@@ -32,21 +32,30 @@ class ScmError(ConfigError):
 
 @dataclass(frozen=True)
 class GithubSettings:
-    repo: str
+    repo: str  # the DEMO INFRA repository: the only one the portal writes to
     token: str = field(repr=False)
+    source_repo: str = ""  # the WORKING repository: never written to by the portal; optional
 
     def __str__(self) -> str:
         return f"GithubSettings(repo={self.repo!r})"
 
 
 def load_github_settings(env_file: str | Path | None = ".env") -> GithubSettings:
+    """GITHUB_REPO (demo infra repo), GITHUB_SOURCE_REPO (working repo, optional) and one GITHUB_TOKEN used for both. Every message is fixed text:
+    no value, repository name or token is ever echoed."""
     v = _Values(env_file, prefixes=("GITHUB_",))
-    repo, token = v.get("GITHUB_REPO"), v.get("GITHUB_TOKEN")
+    repo, source, token = v.get("GITHUB_REPO"), v.get("GITHUB_SOURCE_REPO"), v.get("GITHUB_TOKEN")
     if not token:
         raise ScmError("GITHUB_TOKEN is not set (see .env.example)")
-    if not _REPO.match(repo):
+    if not repo:
+        raise ScmError("GITHUB_REPO is not set (see .env.example)")
+    if not _REPO.fullmatch(repo):
         raise ScmError("GITHUB_REPO must look like owner/name")
-    return GithubSettings(repo=repo, token=token)
+    if source and not _REPO.fullmatch(source):
+        raise ScmError("GITHUB_SOURCE_REPO must look like owner/name")
+    if source and source.lower() == repo.lower():
+        raise ScmError("GITHUB_SOURCE_REPO and GITHUB_REPO name the same repository: the working repository must never be the one the portal writes to")
+    return GithubSettings(repo=repo, token=token, source_repo=source)
 
 
 class GithubScm:
@@ -64,6 +73,9 @@ class GithubScm:
     # ----- the one place a request is made -----
 
     def _call(self, method: str, path: str, *, ok: tuple[int, ...] = (200, 201), params: dict | None = None, json: dict | None = None) -> httpx.Response:
+        source = self._s.source_repo
+        if source and (path.lower() == f"/repos/{source}".lower() or path.lower().startswith(f"/repos/{source}/".lower())):
+            raise ScmError("refused: the working repository (GITHUB_SOURCE_REPO) is never addressed by the portal")
         if method not in ("GET", "POST", "PUT") or not (path == self._base or path.startswith(self._base + "/")):
             raise ScmError("refused: only this repository may be addressed, and only to read, create a branch, write the request file or open a pull request")
         if re.search(r"/pulls/[0-9]+/(merge|reviews|requested_reviewers)", path):

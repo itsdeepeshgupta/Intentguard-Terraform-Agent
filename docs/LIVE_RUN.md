@@ -29,7 +29,9 @@ The request file is `environments/sandbox/requests/<TICKET>.tfvars.json`: one ru
 ## Before you start (once)
 
 1. `.env` (never printed by any command here): `TARGET=aws`, `AWS_REGION`, the AWS credentials or `AWS_PROFILE`,
-   `ALLOWED_AWS_ACCOUNT_IDS`, `ALLOWED_VPC_IDS` (the sandbox VPC), `GITHUB_REPO=owner/name`, `GITHUB_TOKEN`, and the ServiceNow settings.
+   `ALLOWED_AWS_ACCOUNT_IDS`, `ALLOWED_VPC_IDS` (the sandbox VPC), `GITHUB_REPO=owner/name` (the **demo infra repository**, repo2: the only repository the portal writes to), optionally `GITHUB_SOURCE_REPO=owner/name` (the
+   **working repository**, repo1: never written to by the portal; the loader refuses it if it equals `GITHUB_REPO`, ignoring case), **one** `GITHUB_TOKEN` for both,
+   `IG_EC2_BASELINE_FILE` (step 3 below) and the ServiceNow settings. You edit `.env` by hand; Claude Code only edits `.env.example`.
    Keep `ALLOW_AWS_APPLY=false` until step 3 and set it to `true` only for steps 3 and 9.
    The GitHub token is fine-grained and limited to the one demo repository: Contents, Pull requests **and Commit statuses**, read and
    write; Metadata, read. Without the Commit statuses permission the check still runs but the status cannot be posted (the ticket says so).
@@ -48,6 +50,16 @@ The request file is `environments/sandbox/requests/<TICKET>.tfvars.json`: one ru
    to `.env`. The placeholder VPC in the tracked file is refused on purpose: the refusal names the file that was read and says to replace it.
    Prefer a subnet with `MapPublicIpOnLaunch=False` (the stack gives the instance no public IP).
 4. Ollama is running with `qwen2.5:3b` (`ollama pull qwen2.5:3b`).
+5. **Before any push of the working repository (repo1):** `PYTHONPATH=. .venv/bin/python tools/scan_history.py` (read-only; every commit of every ref; prints only a short
+   commit id, a path, a line number and a kind). Exit 0 means clean; exit 1 lists what to look at. Only a person pushes repo1, and only when it is clean. Observed on this
+   repository on 2026-11-30: no forbidden path was ever committed, and 39 credential-shaped findings were all in seven old test files (made-up test values; the five
+   AWS-key-shaped ones are 19 characters, and a real access key id has 20). Whether any other value was ever a real credential cannot be known from the scan.
+6. **Before step 3, a person checks these (not verified by any tool):**
+   - **A budget alarm** exists on the sandbox AWS account (AWS Budgets, a small monthly amount with an email alert). The stack costs one `t3.micro` and one 8 GiB volume; nothing here checks that.
+   - **The identity in `.env` has only what the baseline and teardown need** and is not an administrator of the account: EC2 (describe, run, terminate, modify tags and security group rules),
+     IAM (create and delete the role and instance profile under the path `/intentguard-demo/`, attach the one SSM policy) and SSM parameter read for the AMI lookup. Nothing checks this
+     list against your real policy: the first `ec2-baseline` plan will fail with an access error if something is missing, and a broader policy than this is yours to narrow.
+   - **The account is a sandbox**: nothing else you care about runs in that VPC.
 
 ## 0. Preflight (read-only)
 
@@ -55,7 +67,9 @@ The request file is `environments/sandbox/requests/<TICKET>.tfvars.json`: one ru
 PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py preflight
 ```
 
-Expect `OK` on every line except `WARN the baseline exists in the work folder` (not yet). Then `PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py next` tells you what to do next. Any `FAIL` says what to fix. Screenshot: the output.
+Expect `OK` on every line except `WARN the baseline exists in the work folder` (not yet) and, if you have not set the optional working repository, `WARN GITHUB_SOURCE_REPO is not set`.
+It prints `WARN ALLOW_AWS_APPLY is true: set it to false in .env except for the baseline apply and sync` whenever the switch is true (the preflight never applies anything).
+It prints `FAIL ... GITHUB_REPO and GITHUB_SOURCE_REPO name different repositories` if both settings name the same repository. It never prints a repository name or the token. Then `PYTHONPATH=. .venv/bin/python tools/e2e_live_pipeline.py next` tells you what to do next. Any `FAIL` says what to fix. Screenshot: the output.
 If the workflow cannot be built (for example the VPC is not on `ALLOWED_VPC_IDS`) the other layers are still looked at.
 
 ## 1. Nothing from an earlier run is left (read-only)
@@ -73,6 +87,8 @@ decide whether it is yours before step 2.
 .venv/bin/python -m portal.apply_aws ec2-baseline
 ```
 
+The command first prints `baseline file: <path> (from ...)`: the file it read. Precedence: `--baseline-file`, then `IG_EC2_BASELINE_FILE` (from the environment or `.env`),
+then the tracked placeholder file (which is refused). Check that the path is `data/baseline.tfvars.json`.
 Expect: `baseline plan checked: creates the security group, the SSM-only role and profile, and the instance; nothing else` and
 `PLAN ONLY`. A `baseline plan REFUSED: <codes>` means a guard stopped it; the codes say which.
 Terraform needs to reach the AWS provider registry for `init` (network) and read the AMI SSM parameter (a read call on your account).

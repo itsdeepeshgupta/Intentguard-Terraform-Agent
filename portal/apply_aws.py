@@ -32,7 +32,7 @@ from typing import Any, Callable
 
 from intentguard import terraform_runner as tr
 from intentguard.aws_guard import ApplyRefused, authorize_apply, authorize_baseline, authorize_ec2_baseline, ec2_baseline_problems
-from intentguard.config import ConfigError
+from intentguard.config import ConfigError, _Values
 from intentguard.intent import parse_intent_json
 from intentguard.plan_source import PLAN_FILE, produce_plan
 from intentguard.target import AWS, TargetError, TargetSettings, instance_type_allowed, load_target_settings, require_allowed_vpc, vpc_allowed
@@ -391,6 +391,18 @@ def ec2_cleanup(settings: TargetSettings, *, apply: bool = False, runner: Callab
     return done
 
 
+def resolve_baseline_file(arg: str | None, env_file: str = ".env") -> tuple[Path, str]:
+    """(path, where it came from). Precedence: the --baseline-file argument, then IG_EC2_BASELINE_FILE (the process environment or the .env file, read
+    through the settings loader: the value is only used as a path, never printed by itself), then the tracked default. The portal factory uses the same
+    variable, so the baseline command and the portal read the same file."""
+    if arg:
+        return Path(arg), "--baseline-file"
+    value = _Values(env_file, prefixes=("IG_",)).get("IG_EC2_BASELINE_FILE")
+    if value:
+        return Path(value), "IG_EC2_BASELINE_FILE"
+    return EC2_BASELINE_FILE, "the tracked default"
+
+
 _VPC_ID = re.compile(r"vpc-([0-9a-f]{8}|[0-9a-f]{17})")
 _SUBNET_ID = re.compile(r"subnet-([0-9a-f]{8}|[0-9a-f]{17})")
 
@@ -447,13 +459,13 @@ def ec2_write_baseline(settings: TargetSettings, vpc_id: str, subnet_id: str, *,
     return True
 
 
-def main(argv: list[str] | None = None, *, runner: Callable[..., Any] = subprocess.run, env_file: str = ".env") -> int:
+def main(argv: list[str] | None = None, *, runner: Callable[..., Any] = subprocess.run, env_file: str = ".env", workroot: Path = DEFAULT_WORK) -> int:
     parser = argparse.ArgumentParser(prog="python -m portal.apply_aws")
     sub = parser.add_subparsers(dest="command", required=True)
     b = sub.add_parser("ec2-baseline", help="the one-time EC2 baseline: plan only unless --apply --i-confirm-sandbox")
     b.add_argument("--apply", action="store_true")
     b.add_argument("--i-confirm-sandbox", action="store_true", dest="confirmed")
-    b.add_argument("--baseline-file", default=str(EC2_BASELINE_FILE))
+    b.add_argument("--baseline-file", default=None, help="default: IG_EC2_BASELINE_FILE from the environment or .env, else the tracked baseline.tfvars.json")
     e = sub.add_parser("ec2-cleanup", help="teardown of the EC2 stack: tagged instances, groups, profiles, roles (dry run unless --apply)")
     e.add_argument("--apply", action="store_true")
     sub.add_parser("ec2-discover", help="read-only: list VPCs and subnets (describe-vpcs, describe-subnets) to choose the baseline from")
@@ -480,7 +492,9 @@ def main(argv: list[str] | None = None, *, runner: Callable[..., Any] = subproce
             ec2_cleanup(settings, apply=args.apply, runner=runner)
             return 0
         if args.command == "ec2-baseline":
-            return 0 if ec2_baseline(settings, baseline_file=Path(args.baseline_file), apply=args.apply, confirmed=args.confirmed, runner=runner) else 1
+            baseline_path, came_from = resolve_baseline_file(args.baseline_file, env_file)
+            print(f"baseline file: {baseline_path} (from {came_from})")  # the path only, never an id
+            return 0 if ec2_baseline(settings, baseline_file=baseline_path, apply=args.apply, confirmed=args.confirmed, runner=runner, workroot=workroot) else 1
         vpc = args.vpc_id or (settings.allowed_vpc_ids[0] if len(settings.allowed_vpc_ids) == 1 else "")
         if not vpc_allowed(vpc, settings.allowed_vpc_ids):
             print("refused: give --vpc-id from ALLOWED_VPC_IDS")

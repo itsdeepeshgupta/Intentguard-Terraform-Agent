@@ -50,6 +50,8 @@ def preflight(env_file: str, build: Callable[[str], object], out: Callable[[str]
         out(f"FAIL  target settings load: {problem}")
         return 1
     ok &= _line(out, "OK" if target.target == AWS else "FAIL", "TARGET is aws", "" if target.target == AWS else "set TARGET=aws for the live run")
+    if target.allow_apply:  # preflight never applies anything: a true switch is only a risk left lying around
+        _line(out, "WARN", "ALLOW_AWS_APPLY is true: set it to false in .env except for the baseline apply and sync")
     wf = None
     try:
         wf = build(env_file)
@@ -75,6 +77,7 @@ def preflight(env_file: str, build: Callable[[str], object], out: Callable[[str]
     except Exception as problem:  # noqa: BLE001
         ok &= _line(out, "FAIL", "ServiceNow is reachable and the catalog item exists", type(problem).__name__)
     ok &= _ollama(out, http)
+    ok &= _github_config(env_file, out)
     ok &= _github(wf.scm if wf is not None else _independent_scm(env_file), out)
     if target.target == AWS:
         try:
@@ -112,9 +115,27 @@ def _independent_scm(env_file: str):
         return None
 
 
+def _github_config(env_file: str, out: Callable[[str], None]) -> bool:
+    """The two repository settings and the one token, from the existing loader. Every message is fixed text: no name and no token is printed."""
+    from portal.scm_github import load_github_settings
+
+    try:
+        settings = load_github_settings(env_file)
+    except ConfigError as problem:
+        same = "same repository" in str(problem)
+        return _line(out, "FAIL", "GITHUB_REPO and GITHUB_SOURCE_REPO name different repositories" if same else "GITHUB_REPO and GITHUB_TOKEN are set",
+                     str(problem) if same else f"{problem}; a fine-grained token for the demo repository only: Contents, Pull requests and Commit statuses read and write, Metadata read")  # fmt: skip
+    ok = _line(out, "OK", "GITHUB_REPO and GITHUB_TOKEN are set", "(the demo infra repository: the only one the portal writes to)")
+    if settings.source_repo:
+        _line(out, "OK", "GITHUB_SOURCE_REPO is set and differs from GITHUB_REPO", "(the working repository: never written to by the portal)")
+    else:
+        _line(out, "WARN", "GITHUB_SOURCE_REPO is not set", "optional: the working repository, which the portal never writes to")
+    return ok
+
+
 def _github(scm, out: Callable[[str], None]) -> bool:
     if scm is None:
-        return _line(out, "FAIL", "GitHub is configured", "set GITHUB_REPO and GITHUB_TOKEN in .env (a fine-grained token for the one repository: Contents, Pull requests and Commit statuses, read and write)")
+        return _line(out, "SKIP", "GitHub is reachable", "no GitHub backend: see the settings line above")
     if not hasattr(scm, "_call"):
         return _line(out, "SKIP", "GitHub is reachable", "not a GitHub backend")
     try:
