@@ -224,6 +224,8 @@ def test_the_admin_sees_the_numbers_and_can_clean_up_a_ticket():
     number = request_number(employee)
     admin = open_app("admin")
     assert [m.label for m in admin.metric] == list(ST.LIVE_STATUSES) and admin.metric[1].value == "1" and admin.metric[0].value == "0"
+    assert admin.button(key="admin_cleanup").disabled  # deleting needs the ticket number typed first
+    admin.text_input(key="admin_cleanup_confirm").set_value(number).run()
     press(admin, "admin_cleanup")
     assert open_app("admin").metric[1].value == "0"
     assert not any(number in m.value for m in open_app("anita.verma").markdown)

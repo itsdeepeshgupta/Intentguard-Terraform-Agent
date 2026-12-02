@@ -101,7 +101,7 @@ def test_the_ticket_state_follows_the_allowed_order_and_ends_closed():
     out = wf.sync(number)
     assert [(r.step, r.status) for r in out] == [("apply", "done"), ("verify", "done"), ("close", "done")]
     rec = wf.record(number)
-    assert (rec.applied, rec.verified, rec.closed, rec.pr_state) == (True, True, True, "merged") and len(rec.checks) == 3
+    assert (rec.applied, rec.verified, rec.closed, rec.pr_state) == (True, True, True, "merged") and len(rec.checks) == 6
     assert wf.backend.ig_state(number) == IGState.CLOSED
     assert wf.backend.writes.count("state") == 5  # proposed, approved, pr_open, verified, closed
     assert [s.status for s in ST.stages(wf.facts(number))] == ["done"] * 9

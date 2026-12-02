@@ -274,11 +274,16 @@ def test_the_real_infra_demo_folder_prepares_cleanly(tmp_path):
 def test_order_apply_writes_only_the_ticket_number_to_data_last_ritm(run, fake, tmp_path, monkeypatch):
     from tests.unit.test_live import link_flow
 
+    from servicenow import live as live_module
+
     monkeypatch.chdir(tmp_path)
+    real = Path(ROOT / "data" / "last_ritm.txt")
+    before = real.read_bytes() if real.exists() else None
     link_flow(fake)
     code, out, err = run("order-benign", "--apply")
     assert code == 0, err
-    assert (tmp_path / "data" / "last_ritm.txt").read_text(encoding="utf-8") == "RITM0010004\n" and "data/last_ritm.txt" in out
+    assert live_module.LAST_RITM.read_text(encoding="utf-8") == "RITM0010004\n" and "last_ritm.txt" in out  # the conftest points it at a temporary path
+    assert (real.read_bytes() if real.exists() else None) == before  # a test never touches the user's real file
 
 
 def test_a_dry_run_order_writes_no_file(run, fake, tmp_path, monkeypatch):

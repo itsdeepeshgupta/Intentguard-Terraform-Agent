@@ -54,7 +54,10 @@ class MockApplier:
         return ApplyResult(True, "applied")
 
     def verify(self, tfvars: dict, ctx: ApplyContext | None = None) -> list[Check]:
-        return [Check("the security group exists", self.verify_ok), Check("the rule is present", self.verify_ok), Check("nothing else changed", True)]
+        """The same six checks as the EC2 stack's applier (DEMO DATA here: nothing real is read)."""
+        return [Check("the security group exists in the allowed VPC", self.verify_ok), Check("the approved rule is present exactly once", self.verify_ok),
+                Check("the group holds exactly the rules the request files declare", self.verify_ok), Check("no other source is open", True),
+                Check("the group is tagged intentguard-demo", True), Check("the instance exists, uses the group and keeps its settings", True)]  # fmt: skip
 
     def rollback_note(self, tfvars: dict) -> str:
         return "Rollback (demo data): nothing real was created."
