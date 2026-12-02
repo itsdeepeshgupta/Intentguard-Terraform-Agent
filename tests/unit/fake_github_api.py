@@ -34,8 +34,14 @@ class FakeRepoApi:
             return httpx.Response(404, json={})
         if len(parts) == 3:
             return httpx.Response(200, json=self.repos[repo])
+        if parts[3] == "branches" and len(parts) == 5 and parts[4] == "main":  # the sha of main, when the repository's answer carries one
+            sha = self.repos[repo].get("branch_sha")
+            return httpx.Response(200, json={"commit": {"sha": sha}}) if sha else httpx.Response(404, json={})
         if parts[3] == "contents":
             rel = "/".join(parts[4:])
+            if rel == "":  # the root listing; an empty repository answers 404
+                names = sorted({p.split("/")[0] for r, p in self.files if r == repo})
+                return httpx.Response(200, json=[{"name": n, "type": "dir" if any(r == repo and p.startswith(n + "/") for r, p in self.files) else "file"} for n in names]) if names else httpx.Response(404, json={})
             if (repo, rel) in self.files:
                 return httpx.Response(200, json={"type": "file"})
             if any(r == repo and p.startswith(rel + "/") for r, p in self.files):
